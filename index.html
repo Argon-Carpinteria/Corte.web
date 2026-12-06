@@ -7,9 +7,11 @@
 <meta name="apple-mobile-web-app-title" content="ClipScout">
 <meta name="theme-color" content="#0f1115">
 <title>ClipScout</title>
-<link rel="stylesheet" href="./styles.css">
+<link rel="stylesheet" href="./styles.css?v=3">
 </head>
 <body>
+
+<div id="errorBox" hidden style="background:#d64545;color:#fff;padding:12px 16px;font:14px/1.4 system-ui;white-space:pre-wrap;"></div>
 
 <header class="topbar">
   <h1>ClipScout</h1>
@@ -22,7 +24,6 @@
 
 <main>
 
-  <!-- ==================== TRANSCRIBIR ==================== -->
   <section id="tab-transcribe" class="panel is-active">
     <div class="card">
       <h2>Audio o video</h2>
@@ -59,7 +60,6 @@
     </div>
   </section>
 
-  <!-- ==================== PLANIFICAR ==================== -->
   <section id="tab-plan" class="panel">
     <div class="card">
       <h2>Transcripción</h2>
@@ -103,7 +103,6 @@
     </div>
   </section>
 
-  <!-- ==================== AJUSTES ==================== -->
   <section id="tab-settings" class="panel">
     <div class="card">
       <h2>Gemini</h2>
@@ -128,6 +127,37 @@
 
 </main>
 
-<script type="module" src="./app.js"></script>
+<script>
+  // Diagnóstico: cualquier error de JavaScript aparece aquí en pantalla.
+  function showError(msg) {
+    var box = document.getElementById("errorBox");
+    box.hidden = false;
+    box.textContent += (box.textContent ? "\n" : "") + msg;
+  }
+  window.addEventListener("error", function (e) { showError("Error JS: " + e.message); });
+  window.addEventListener("unhandledrejection", function (e) {
+    showError("Error: " + (e.reason && e.reason.message ? e.reason.message : e.reason));
+  });
+
+  // Respaldo: pestañas que funcionan aunque app.js no cargue.
+  document.querySelectorAll(".tab").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      document.querySelectorAll(".tab").forEach(function (b) {
+        b.classList.toggle("is-active", b === btn);
+      });
+      document.querySelectorAll(".panel").forEach(function (p) {
+        p.classList.toggle("is-active", p.id === "tab-" + btn.dataset.tab);
+      });
+    });
+  });
+
+  // Si el módulo principal no llega a cargar, lo avisamos.
+  setTimeout(function () {
+    if (!window.__clipscoutReady) {
+      showError("La app no terminó de cargar. Revisa que app.js, transcribe.js y core.js estén en la raíz del repositorio con esos nombres exactos.");
+    }
+  }, 4000);
+</script>
+<script type="module" src="./app.js?v=3"></script>
 </body>
 </html>
