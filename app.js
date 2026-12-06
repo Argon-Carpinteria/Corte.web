@@ -1,152 +1,286 @@
-
 import { parseDuration, plan, planToMarkdown, fmtClock, Cancelled } from "./core.js";
+import { transcribeFile } from "./transcribe.js";
 
 const $ = (id) => document.getElementById(id);
-const KEY_APIKEY = "clipscout.apiKey";
-const KEY_MODEL = "clipscout.model";
+const K = { apiKey: "clipscout.apiKey", model: "clipscout.model", transcript: "clipscout.transcript" };
+const DEFAULT_MODEL = "gemini-2.5-flash";
 
-let transcript = null;
-let transcriptName = "";
-let lastMarkdown = "";
-let lastStem = "clipscout";
-let running = false;
-let cancel = { cancelled: false };
-
-// ---------- Ajustes ----------
-$("apiKey").value = localStorage.getItem(KEY_APIKEY) || "";
-$("model").value = localStorage.getItem(KEY_MODEL) || "gemini-2.5-flash";
-
-$("saveSettingsBtn").onclick = () => {
-  localStorage.setItem(KEY_APIKEY, $("apiKey").value.trim());
-  localStorage.setItem(KEY_MODEL, $("model").value.trim() || "gemini-2.5-flash");
-  setStatus("Ajustes guardados en este iPad.");
+const state = {
+  tFile: null,
+  tCancel: null,
+  tBusy: false,
+  pFileTranscript: null,
+  pCancel: null,
+  pBusy: false,
+  lastMarkdown: "",
+  lastStem: "plan",
 };
 
-// ---------- Transcripción ----------
-$("fileInput").addEventListener("change", async () => {
-  const file = $("fileInput").files[0];
-  if (!file) return;
-  try {
-    const data = JSON.parse(await file.text());
-    if (!Array.isArray(data.segments) || !data.segments.length) {
-      throw new Error("No parece una transcripción de ClipScout.");
-    }
-    transcript = data;
-    transcriptName = file.name;
-    const fps = data.fps ? `${data.fps} fps` : "fps desconocidos";
-    $("fileInfo").textContent =
-      `${file.name} · ${data.segments.length} segmentos · ${fmtClock(data.duration)} · ${fps}`;
-    setStatus("Transcripción cargada.");
-  } catch (e) {
-    transcript = null;
-    $("fileInfo").textContent = "Archivo no válido.";
-    setStatus(`Error: ${e.message}`);
+// ================= Pestañas =================
+document.querySelectorAll(".tab").forEach((btn) =>
+  btn.addEventListener("click", () => showTab(btn.dataset.tab))
+);
+
+function showTab(name) {
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("is-active", b.dataset.tab === name));
+  document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("is-active", p.id === `tab-${name}`));
+  if (name === "plan") refreshPlanSource();
+}
+
+// ================= Ajustes =================
+$("apiKey").value = localStorage.getItem(K.apiKey) || "";
+$("model").value = localStorage.getItem(K.model) || DEFAULT_MODEL;
+
+$("saveSettings").onclick = () => {
+  localStorage.setItem(K.apiKey, $("apiKey").value.trim());
+  localStorage.setItem(K.model, $("model").value.trim() || DEFAULT_MODEL);
+  say($("settingsStatus"), "Ajustes guardados en este iPad.");
+};
+
+$("clearTranscript").onclick = () => {
+  localStorage.removeItem(K.transcript);
+  state.pFileTranscript = null;
+  $("pFile").value = "";
+  refreshPlanSource();
+  say($("settingsStatus"), "Transcripción guardada borrada.");
+};
+
+// ================= Transcribir =================
+$("tFile").addEventListener("change", () => {
+  state.tFile = $("tFile").files[0] || null;
+  $("tFileName").textContent = state.tFile ? state.tFile.name : "Elegir archivo";
+  if (state.tFile) {
+    say($("tStatus"), `${(state.tFile.size / 1048576).toFixed(0)} MB listos para transcribir.`);
   }
 });
 
-// ---------- Generar ----------
-$("runBtn").onclick = async () => {
-  if (running) return;
-  let req;
+$("tRun").onclick = async () => {
+  if (state.tBusy) return;
+  const apiKey = getApiKey();
+  if (!apiKey) return say($("tStatus"), "Primero guarda tu clave de Gemini en Ajustes.", true);
+  if (!state.tFile) return say($("tStatus"), "Elige primero un archivo de audio o video.", true);
+
+  const cancel = { cancelled: false };
+  state.tCancel = cancel;
+  state.tBusy = true;
+  setBusy("t", true);
+  $("tResultCard").hidden = true;
+
   try {
-    if (!transcript) throw new Error("Elige primero un archivo de transcripción.");
-    const apiKey = (localStorage.getItem(KEY_APIKEY) || "").trim();
-    if (!apiKey) throw new Error("Guarda tu clave de Gemini en Ajustes.");
-    req = {
-      format: $("format").value,
-      targetSeconds: parseDuration($("duration").value),
-      tolerance: 0.1,
-      notes: $("notes").value.trim(),
-    };
-    var settings = {
+    const transcript = await transcribeFile({
       apiKey,
-      model: localStorage.getItem(KEY_MODEL) || "gemini-2.5-flash",
-      minInterval: 6,
-      maxRetries: 4,
-      mapWindowMinutes: 15,
+      model: localStorage.getItem(K.model) || DEFAULT_MODEL,
+      file: state.tFile,
+      lang: $("tLang").value,
+      cancel,
+      onProgress: (frac, msg) => progress("t", frac, msg),
+    });
+    saveTranscript(transcript);
+    $("tSummary").textContent =
+      `${transcript.segments.length} segmentos · ${fmtClock(transcript.duration)} · guardada en este iPad`;
+    $("tResultCard").hidden = false;
+    progress("t", 1, "Transcripción lista");
+  } catch (e) {
+    if (isCancel(e)) {
+      say($("tStatus"), "Cancelado. Si vuelves a pulsar Transcribir, el archivo ya subido se reutiliza.");
+    } else {
+      say($("tStatus"), e.message, true);
+    }
+  } finally {
+    state.tBusy = false;
+    setBusy("t", false);
+  }
+};
+
+$("tCancel").onclick = () => {
+  if (state.tCancel) state.tCancel.cancelled = true;
+  $("tCancel").disabled = true;
+  say($("tStatus"), "Cancelando…");
+};
+
+$("tToPlan").onclick = () => showTab("plan");
+
+$("tDownload").onclick = () => {
+  const t = readStoredTranscript();
+  if (!t) return;
+  download(`${stem(t.source)}.transcript.json`, JSON.stringify(t, null, 2), "application/json");
+};
+
+function saveTranscript(transcript) {
+  try {
+    localStorage.setItem(K.transcript, JSON.stringify(transcript));
+  } catch {
+    say($("tStatus"),
+      "La transcripción es demasiado grande para guardarla en Safari. Usa Descargar .transcript.json.",
+      true);
+  }
+}
+
+// ================= Planificar =================
+$("pFile").addEventListener("change", async () => {
+  const f = $("pFile").files[0];
+  state.pFileTranscript = null;
+  if (f) {
+    try {
+      const t = JSON.parse(await f.text());
+      if (!Array.isArray(t?.segments) || !t.segments.length) throw new Error("sin segmentos");
+      state.pFileTranscript = t;
+      say($("pStatus"), "Transcripción del archivo cargada.");
+    } catch {
+      say($("pStatus"), "Ese archivo no es una transcripción válida de ClipScout.", true);
+    }
+  }
+  refreshPlanSource();
+});
+
+$("pRun").onclick = async () => {
+  if (state.pBusy) return;
+  let req;
+  let transcript;
+  const apiKey = getApiKey();
+  try {
+    if (!apiKey) throw new Error("Primero guarda tu clave de Gemini en Ajustes.");
+    transcript = currentTranscript();
+    if (!transcript) throw new Error("No hay transcripción. Genera una en la pestaña Transcribir o elige un archivo.");
+    req = {
+      format: $("pFormat").value,
+      targetSeconds: parseDuration($("pDuration").value),
+      tolerance: 0.1,
+      notes: $("pNotes").value.trim(),
     };
   } catch (e) {
-    alert(e.message);
-    return;
+    return say($("pStatus"), e.message, true);
   }
 
-  running = true;
-  cancel = { cancelled: false };
-  setButtons(true);
-  $("output").value = "Procesando…";
-  $("copyBtn").disabled = true;
-  $("downloadBtn").disabled = true;
+  const cancel = { cancelled: false };
+  state.pCancel = cancel;
+  state.pBusy = true;
+  setBusy("p", true);
+  $("pCopy").disabled = true;
+  $("pDownload").disabled = true;
+  $("pOutput").value = "Procesando…";
 
   try {
     const result = await plan(transcript, req, {
-      settings,
-      cancel,
-      onProgress: (done, total, msg) => {
-        $("progress").value = total ? done / total : 0;
-        setStatus(`${Math.round((total ? done / total : 0) * 100)} %  ${msg}`);
+      settings: {
+        apiKey,
+        model: localStorage.getItem(K.model) || DEFAULT_MODEL,
+        minInterval: 6,
+        maxRetries: 4,
+        mapWindowMinutes: 15,
       },
+      cancel,
+      onProgress: (done, total, msg) => progress("p", total ? done / total : 0, msg),
     });
-    lastMarkdown = planToMarkdown(result);
-    lastStem = transcriptName.replace(/\.transcript\.json$|\.json$/i, "").replace(/[^\w\-. ]+/g, "_") || "clipscout";
-    lastStem = `${lastStem}.${req.format}-${Math.round(req.targetSeconds)}s.plan`;
-    $("output").value = lastMarkdown;
-    $("progress").value = 1;
-    setStatus(`Listo: ${result.cuts.length} cortes · ${Math.round(result.totalSeconds)} s estimados.`);
-    $("copyBtn").disabled = false;
-    $("downloadBtn").disabled = false;
+    state.lastMarkdown = planToMarkdown(result);
+    state.lastStem = `${stem(transcript.source)}.${req.format}-${Math.round(req.targetSeconds)}s.plan`;
+    $("pOutput").value = state.lastMarkdown;
+    $("pCopy").disabled = false;
+    $("pDownload").disabled = false;
+    progress("p", 1, `Listo: ${result.cuts.length} cortes · ${Math.round(result.totalSeconds)} s estimados`);
   } catch (e) {
-    if (e instanceof Cancelled) {
-      $("output").value = "Proceso cancelado.";
-      setStatus("Cancelado.");
+    $("pOutput").value = "";
+    if (isCancel(e) || e instanceof Cancelled) {
+      say($("pStatus"), "Cancelado.");
     } else {
-      $("output").value = "";
-      setStatus("Error.");
-      alert(e.message);
+      say($("pStatus"), e.message, true);
     }
-    $("progress").value = 0;
   } finally {
-    running = false;
-    setButtons(false);
+    state.pBusy = false;
+    setBusy("p", false);
   }
 };
 
-$("cancelBtn").onclick = () => {
-  cancel.cancelled = true;
-  $("cancelBtn").disabled = true;
-  setStatus("Cancelando…");
+$("pCancel").onclick = () => {
+  if (state.pCancel) state.pCancel.cancelled = true;
+  $("pCancel").disabled = true;
+  say($("pStatus"), "Cancelando…");
 };
 
-// ---------- Salida ----------
-$("copyBtn").onclick = async () => {
+$("pCopy").onclick = async () => {
   try {
-    await navigator.clipboard.writeText(lastMarkdown);
-    setStatus("Hoja de ruta copiada al portapapeles.");
+    await navigator.clipboard.writeText(state.lastMarkdown);
+    say($("pStatus"), "Hoja de ruta copiada.");
   } catch {
-    $("output").select();
+    $("pOutput").select();
     document.execCommand("copy");
-    setStatus("Copiada (si no pegas bien, mantén pulsado el texto y elige Copiar).");
+    say($("pStatus"), "Copiada.");
   }
 };
 
-$("downloadBtn").onclick = () => {
-  const blob = new Blob([lastMarkdown], { type: "text/markdown;charset=utf-8" });
+$("pDownload").onclick = () => {
+  download(state.lastStem.endsWith(".md") ? state.lastStem : `${state.lastStem}.md`,
+    state.lastMarkdown, "text/markdown;charset=utf-8");
+};
+
+function currentTranscript() {
+  return state.pFileTranscript || readStoredTranscript();
+}
+
+function refreshPlanSource() {
+  const t = currentTranscript();
+  if (!t) {
+    $("pSource").textContent = "No hay transcripción. Genera una en la pestaña Transcribir o elige un archivo.";
+    return;
+  }
+  const origin = state.pFileTranscript ? "archivo elegido" : "generada en esta app";
+  $("pSource").textContent =
+    `${t.source} · ${t.segments.length} segmentos · ${fmtClock(t.duration)} (${origin})`;
+}
+
+// ================= Helpers =================
+function readStoredTranscript() {
+  try {
+    return JSON.parse(localStorage.getItem(K.transcript) || "null");
+  } catch {
+    return null;
+  }
+}
+
+function getApiKey() {
+  return (localStorage.getItem(K.apiKey) || "").trim();
+}
+
+function isCancel(e) {
+  return e?.name === "CancelledError";
+}
+
+function progress(prefix, frac, msg) {
+  const value = Math.max(0, Math.min(1, frac));
+  $(`${prefix}Progress`).value = value;
+  say($(`${prefix}Status`), `${Math.round(value * 100)} %  ${msg}`);
+}
+
+function say(el, text, isError = false) {
+  el.textContent = text;
+  el.classList.toggle("error", isError);
+}
+
+function setBusy(prefix, busy) {
+  const inputs = prefix === "t"
+    ? ["tFile", "tLang"]
+    : ["pFile", "pFormat", "pDuration", "pNotes"];
+  $(`${prefix}Run`).disabled = busy;
+  $(`${prefix}Cancel`).disabled = !busy;
+  for (const id of inputs) $(id).disabled = busy;
+}
+
+function stem(name) {
+  return String(name || "clipscout")
+    .replace(/\.transcript\.json$|\.json$|\.[^.]+$/i, "")
+    .replace(/[^\w\-. ]+/g, "_") || "clipscout";
+}
+
+function download(filename, text, type) {
+  const blob = new Blob([text], { type });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = lastStem.endsWith(".md") ? lastStem : `${lastStem}.md`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
-};
-
-// ---------- Helpers ----------
-function setButtons(isRunning) {
-  $("runBtn").disabled = isRunning;
-  $("cancelBtn").disabled = !isRunning;
-  for (const id of ["fileInput", "format", "duration", "notes"]) $(id).disabled = isRunning;
 }
 
-function setStatus(text) {
-  $("status").textContent = text;
-}
+refreshPlanSource();
