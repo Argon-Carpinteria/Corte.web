@@ -1,159 +1,96 @@
-// Transcripción con Gemini (File API + generateContent) desde Safari.
-// Salida: objeto con la misma forma que espera core.js (segments, duration, fps, source).
+// Transcripción con Gemini desde el navegador: subida a la File API y generateContent.
+// Devuelve un objeto con la misma forma que espera core.js.
 
-const $ = (id) => document.getElementById(id);
 const API = "https://generativelanguage.googleapis.com";
-const KEY_APIKEY = "clipscout.apiKey";
-const KEY_MODEL = "clipscout.model";
-const KEY_JOB = "clipscout.job"; // progreso reanudable
-const MAX_BYTES = 2 * 1024 * 1024 * 1024; // límite de la File API
-
-let file = null;
-let result = null;
-let cancelled = false;
-let running = false;
-
-// ---------- Ajustes ----------
-$("apiKey").value = localStorage.getItem(KEY_APIKEY) || "";
-$("model").value = localStorage.getItem(KEY_MODEL) || "gemini-2.5-flash";
-
-$("saveBtn").onclick = () => {
-  localStorage.setItem(KEY_APIKEY, $("apiKey").value.trim());
-  localStorage.setItem(KEY_MODEL, $("model").value.trim() || "gemini-2.5-flash");
-  setStatus("Ajustes guardados en este iPad.");
+const MAX_BYTES = 2 * 1024 ** 3;
+const KEY_JOB = "clipscout.uploadJob";
+const MIME = {
+  m4a: "audio/mp4", mp4: "video/mp4", mov: "video/quicktime", mp3: "audio/mpeg",
+  wav: "audio/wav", aac: "audio/aac", flac: "audio/flac", ogg: "audio/ogg", webm: "video/webm",
 };
 
-// ---------- Archivo ----------
-$("fileInput").addEventListener("change", () => {
-  file = $("fileInput").files[0] || null;
-  result = null;
-  $("downloadBtn").disabled = true;
-  if (!file) return;
+export class CancelledError extends Error {
+  constructor() {
+    super("Cancelado");
+    this.name = "CancelledError";
+  }
+}
+
+export async function transcribeFile({ apiKey, model, file, lang, onProgress = () => {}, cancel }) {
   if (file.size > MAX_BYTES) {
-    file = null;
-    $("fileInput").value = "";
-    setStatus("El archivo supera 2 GB. Exporta un audio m4a o mp3 más ligero.");
-    return;
+    throw new Error("El archivo supera 2 GB. Exporta un audio m4a o mp3 más ligero.");
   }
-  const mb = (file.size / 1048576).toFixed(0);
-  $("fileInfo").textContent = `${file.name} · ${mb} MB`;
-  setStatus("Archivo listo para transcribir.");
-});
+  const fileRef = await ensureUploaded({ apiKey, file, onProgress, cancel });
+  checkCancel(cancel);
+  onProgress(0.6, "Transcribiendo… puede tardar varios minutos");
+  const raw = await generate({ apiKey, model, fileRef, lang, cancel });
+  onProgress(0.95, "Validando resultado…");
+  return toTranscript(raw, file.name, model);
+}
 
-// ---------- Ejecutar ----------
-$("runBtn").onclick = async () => {
-  if (running) return;
-  const apiKey = (localStorage.getItem(KEY_APIKEY) || "").trim();
-  if (!apiKey) return alert("Guarda tu clave de Gemini en Ajustes.");
-  if (!file) return alert("Elige primero un archivo de audio o video.");
-
-  running = true;
-  cancelled = false;
-  setBusy(true);
-  try {
-    const model = localStorage.getItem(KEY_MODEL) || "gemini-2.5-flash";
-    const fileRef = await getOrUploadFile(apiKey, file);
-    setProgress(0.6, "Transcribiendo… (puede tardar varios minutos)");
-    const raw = await generateTranscript({ apiKey, model, fileRef, lang: $("lang").value });
-    setProgress(0.95, "Validando resultado…");
-    result = toTranscript(raw, file.name, model);
-    localStorage.removeItem(KEY_JOB);
-    setProgress(1, `Listo: ${result.segments.length} segmentos · ${fmt(result.duration)}`);
-    $("downloadBtn").disabled = false;
-  } catch (e) {
-    if (e.name === "CancelledError") setStatus("Cancelado. El archivo subido se conserva para reintentar.");
-    else {
-      setStatus(`Error: ${e.message}`);
-      alert(e.message);
-    }
-  } finally {
-    running = false;
-    setBusy(false);
-  }
-};
-
-$("cancelBtn").onclick = () => {
-  cancelled = true;
-  $("cancelBtn").disabled = true;
-  setStatus("Cancelando…");
-};
-
-// ---------- Descarga ----------
-$("downloadBtn").onclick = () => {
-  if (!result) return;
-  const stem = file.name.replace(/\.[^.]+$/, "").replace(/[^\w\-. ]+/g, "_") || "video";
-  const blob = new Blob([JSON.stringify(result, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${stem}.transcript.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
-};
-
-// ---------- Subida reanudable a la File API ----------
-async function getOrUploadFile(apiKey, f) {
-  // Si ya subimos este mismo archivo hace poco, lo reutilizamos (la File API conserva 48 h).
-  const saved = JSON.parse(localStorage.getItem(KEY_JOB) || "null");
-  if (saved && saved.name === f.name && saved.size === f.size && Date.now() - saved.at < 47 * 3600e3) {
+// ---------- Subida reanudable ----------
+async function ensureUploaded({ apiKey, file, onProgress, cancel }) {
+  const saved = readJob();
+  if (saved && saved.name === file.name && saved.size === file.size && Date.now() - saved.at < 46 * 3600e3) {
     try {
-      const info = await apiGet(apiKey, saved.fileName);
+      const info = await getFile(apiKey, saved.fileName);
       if (info.state === "ACTIVE") {
-        setProgress(0.5, "Reutilizando archivo ya subido");
+        onProgress(0.5, "Reutilizando archivo ya subido");
         return info;
       }
-    } catch { /* caducado o borrado: se sube de nuevo */ }
+    } catch {
+      // Caducado o borrado: se vuelve a subir.
+    }
   }
 
-  setProgress(0.02, "Subiendo archivo a Gemini…");
+  onProgress(0.05, "Subiendo archivo a Gemini…");
+  const mime = mimeFor(file);
   const startResp = await fetch(`${API}/upload/v1beta/files`, {
     method: "POST",
     headers: {
       "x-goog-api-key": apiKey,
       "X-Goog-Upload-Protocol": "resumable",
       "X-Goog-Upload-Command": "start",
-      "X-Goog-Upload-Header-Content-Length": String(f.size),
-      "X-Goog-Upload-Header-Content-Type": f.type || "application/octet-stream",
+      "X-Goog-Upload-Header-Content-Length": String(file.size),
+      "X-Goog-Upload-Header-Content-Type": mime,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ file: { display_name: f.name } }),
+    body: JSON.stringify({ file: { display_name: file.name } }),
   });
   if (!startResp.ok) throw new Error(await httpMessage(startResp, "No se pudo iniciar la subida"));
+
   const uploadUrl = startResp.headers.get("x-goog-upload-url");
   if (!uploadUrl) {
-    throw new Error("Gemini no devolvió la URL de subida. Si ves un error de CORS, avísame: habrá que usar un proxy.");
+    throw new Error("Gemini no devolvió la URL de subida. Probablemente el navegador bloquea la respuesta (CORS).");
   }
+  checkCancel(cancel);
 
   const upResp = await fetch(uploadUrl, {
     method: "POST",
     headers: {
-      "Content-Length": String(f.size),
       "X-Goog-Upload-Offset": "0",
       "X-Goog-Upload-Command": "upload, finalize",
     },
-    body: f,
+    body: file,
   });
   if (!upResp.ok) throw new Error(await httpMessage(upResp, "Falló la subida del archivo"));
   const { file: uploaded } = await upResp.json();
 
-  // Esperar a que Gemini procese el archivo (audio/video pasan por PROCESSING).
   let info = uploaded;
   for (let i = 0; info.state === "PROCESSING" && i < 120; i++) {
-    await sleep(3000);
-    checkCancel();
-    info = await apiGet(apiKey, info.name);
+    onProgress(0.1, "Gemini está procesando el archivo…");
+    await sleep(3000, cancel);
+    info = await getFile(apiKey, info.name);
   }
   if (info.state !== "ACTIVE") throw new Error(`El archivo no quedó listo (estado: ${info.state}).`);
 
   localStorage.setItem(KEY_JOB, JSON.stringify({
-    name: f.name, size: f.size, at: Date.now(), fileName: info.name,
+    name: file.name, size: file.size, at: Date.now(), fileName: info.name,
   }));
   return info;
 }
 
-async function apiGet(apiKey, name) {
+async function getFile(apiKey, name) {
   const r = await fetch(`${API}/v1beta/${name}`, { headers: { "x-goog-api-key": apiKey } });
   if (!r.ok) throw new Error(await httpMessage(r, "No se pudo consultar el archivo"));
   return r.json();
@@ -188,7 +125,7 @@ function transcriptPrompt(lang) {
 Reglas:
 - Devuelve segmentos de 2 a 12 segundos, cortados en pausas naturales.
 - "start" y "end" son el tiempo desde el INICIO DEL ARCHIVO, en formato HH:MM:SS.mmm (ej. 00:12:05.250).
-- "end" siempre es mayor que "start" y los segmentos van en orden cronológico sin solaparse.
+- "end" siempre es mayor que "start" y los segmentos van en orden cronológico, sin solaparse.
 - "language" es "es" o "en" según el idioma de la frase.
 - Escribe el texto tal como se dice, sin resumir ni omitir frases.
 - Ignora música de fondo y no inventes texto donde no hay voz.
@@ -196,13 +133,13 @@ ${langHint}
 Responde SOLO con el JSON pedido.`;
 }
 
-async function generateTranscript({ apiKey, model, fileRef, lang }) {
+async function generate({ apiKey, model, fileRef, lang, cancel }) {
   const url = `${API}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const body = {
     contents: [{
       role: "user",
       parts: [
-        { file_data: { mime_type: fileRef.mimeType, file_uri: fileRef.uri } },
+        { fileData: { mimeType: fileRef.mimeType, fileUri: fileRef.uri } },
         { text: transcriptPrompt(lang) },
       ],
     }],
@@ -216,7 +153,7 @@ async function generateTranscript({ apiKey, model, fileRef, lang }) {
 
   let lastErr = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
-    checkCancel();
+    checkCancel(cancel);
     try {
       const r = await fetch(url, {
         method: "POST",
@@ -226,24 +163,34 @@ async function generateTranscript({ apiKey, model, fileRef, lang }) {
       if (r.ok) {
         const data = await r.json();
         const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (!text) throw new Error("Respuesta vacía de Gemini (puede haber sido bloqueada).");
-        return JSON.parse(text);
+        if (!text) throw new Error("Respuesta vacía de Gemini (puede haber sido bloqueada por filtros).");
+        return parseJson(text);
       }
       if ([429, 500, 503].includes(r.status) && attempt < 3) {
-        await sleep(8000 * attempt);
+        await sleep(8000 * attempt, cancel);
         continue;
       }
       throw new Error(await httpMessage(r, "Gemini no pudo transcribir"));
     } catch (e) {
+      if (e.name === "CancelledError") throw e;
       lastErr = e;
-      if (e.name === "CancelledError" || attempt === 3) break;
-      await sleep(4000 * attempt);
+      if (attempt === 3) break;
+      await sleep(4000 * attempt, cancel);
     }
   }
-  throw lastErr;
+  throw lastErr ?? new Error("Gemini no pudo transcribir.");
 }
 
-// ---------- Conversión al formato de la web de planificación ----------
+function parseJson(text) {
+  const cleaned = String(text).trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  try {
+    return JSON.parse(cleaned);
+  } catch (e) {
+    throw new Error(`La respuesta de Gemini no es JSON válido: ${e.message}`);
+  }
+}
+
+// ---------- Formato para core.js ----------
 function toSeconds(text) {
   const m = String(text ?? "").trim().match(/^(?:(\d+):)?(\d+):(\d+(?:[.,]\d+)?)$/);
   if (!m) return NaN;
@@ -256,11 +203,11 @@ function toTranscript(raw, sourceName, model) {
   const segments = [];
   let lastEnd = 0;
   for (const s of items) {
-    let start = toSeconds(s.start);
-    let end = toSeconds(s.end);
-    const text = String(s.text ?? "").trim();
+    const text = String(s?.text ?? "").trim();
+    let start = toSeconds(s?.start);
+    let end = toSeconds(s?.end);
     if (!text || !Number.isFinite(start) || !Number.isFinite(end)) continue;
-    start = Math.max(start, lastEnd); // corrige solapes leves
+    start = Math.max(start, lastEnd);
     if (end <= start) end = start + 0.5;
     segments.push({
       id: segments.length,
@@ -283,30 +230,42 @@ function toTranscript(raw, sourceName, model) {
 }
 
 // ---------- Utilidades ----------
-class CancelledError extends Error {
-  constructor() { super("Cancelado"); this.name = "CancelledError"; }
+function checkCancel(cancel) {
+  if (cancel?.cancelled) throw new CancelledError();
 }
-function checkCancel() { if (cancelled) throw new CancelledError(); }
-function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
-const round3 = (x) => Math.round(x * 1000) / 1000;
-function fmt(t) {
-  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = Math.floor(t % 60);
-  return `${h ? h + ":" : ""}${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+
+function sleep(ms, cancel) {
+  return new Promise((resolve, reject) => {
+    const end = Date.now() + ms;
+    const tick = () => {
+      if (cancel?.cancelled) return reject(new CancelledError());
+      const left = end - Date.now();
+      if (left <= 0) return resolve();
+      setTimeout(tick, Math.min(250, left));
+    };
+    tick();
+  });
 }
+
+function mimeFor(file) {
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  return MIME[ext] || file.type || "application/octet-stream";
+}
+
+function readJob() {
+  try {
+    return JSON.parse(localStorage.getItem(KEY_JOB) || "null");
+  } catch {
+    return null;
+  }
+}
+
 async function httpMessage(resp, prefix) {
   let detail = "";
   try { detail = (await resp.text()).slice(0, 200); } catch { /* sin cuerpo */ }
   const hint = resp.status === 429 ? " Límite gratuito alcanzado; espera unos minutos."
     : [400, 401, 403].includes(resp.status) ? " Revisa la clave en Ajustes." : "";
-  return `${prefix} (${resp.status}).${hint} ${detail}`;
+  return `${prefix} (${resp.status}).${hint} ${detail}`.trim();
 }
-function setProgress(frac, msg) {
-  $("progress").value = frac;
-  setStatus(`${Math.round(frac * 100)} %  ${msg}`);
-}
-function setStatus(text) { $("status").textContent = text; }
-function setBusy(busy) {
-  $("runBtn").disabled = busy;
-  $("cancelBtn").disabled = !busy;
-  for (const id of ["fileInput", "apiKey", "model", "lang", "saveBtn"]) $(id).disabled = busy;
-}
+
+const round3 = (x) => Math.round(x * 1000) / 1000;
