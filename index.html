@@ -1,91 +1,133 @@
-<dl>
-<dt>&lt;!doctype html&gt;</dt>
-<dt><html lang="es"></dt>
-<dt><head></dt>
-<dt><meta charset="utf-8"></dt>
-<dt><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"></dt>
-<dt><meta name="apple-mobile-web-app-capable" content="yes"></dt>
-<dt><meta name="apple-mobile-web-app-title" content="ClipScout"></dt>
-<dt><meta name="theme-color" content="#1e1e24"></dt>
-<dt><title>ClipScout</title></dt>
-<dt><style></dt>
-<dd>root { color-scheme: dark; &#8211;bg:#16161c; &#8211;panel:#22222b; &#8211;text:#eee; &#8211;muted:#9a9aa8; &#8211;accent:#4f8cff; &#8211;danger:#a64848; }</dd>
-</dl>
-
-<ul>
-<li> { box-sizing: border-box; }
-html, body { margin:0; background:var(&#8211;bg); color:var(&#8211;text); font-family:-apple-system, system-ui, sans-serif; font-size:16px; }
-body { padding: max(12px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)); max-width: 820px; margin: 0 auto; }
-h1 { font-size: 22px; margin: 4px 0 12px; }
-h2 { font-size: 16px; margin: 0 0 8px; color: var(&#8211;muted); font-weight: 600; }
-section { background: var(&#8211;panel); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
-label { display:block; font-size:14px; color:var(&#8211;muted); margin: 10px 0 4px; }
-input, select, textarea { width:100%; font-size:16px; padding:12px; border-radius:10px; border:1px solid #3a3a46; background:#15151b; color:var(&#8211;text); }
-textarea { min-height: 70px; resize: vertical; }
-.row { display:flex; gap:8px; flex-wrap:wrap; margin-top: 12px; }
-button { font-size:16px; padding:12px 16px; border:0; border-radius:10px; background:var(&#8211;accent); color:#fff; font-weight:600; min-height:44px; }
-button.secondary { background:#3a3a46; }
-button.danger { background: var(&#8211;danger); }
-button:disabled { opacity:.4; }
-progress { width:100%; height:12px; margin-top:12px; }
-#status { font-size:14px; color:var(&#8211;muted); margin-top:8px; min-height:1.2em; }
-#output { min-height: 320px; font-family: ui-monospace, Menlo, monospace; font-size: 14px; white-space: pre; }
-.hint { font-size:13px; color:var(&#8211;muted); margin-top:6px; }
-</style>
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ClipScout">
+<meta name="theme-color" content="#0f1115">
+<title>ClipScout</title>
+<link rel="stylesheet" href="./styles.css">
 </head>
-<body></li>
-</ul>
+<body>
 
-<h1>ClipScout</h1>
+<header class="topbar">
+  <h1>ClipScout</h1>
+  <nav class="tabs" role="tablist">
+    <button class="tab is-active" data-tab="transcribe" role="tab">Transcribir</button>
+    <button class="tab" data-tab="plan" role="tab">Planificar</button>
+    <button class="tab" data-tab="settings" role="tab">Ajustes</button>
+  </nav>
+</header>
 
-<section>
-<h2>1. TranscripciÃ³n</h2>
-<input id="fileInput" type="file" accept=".json,application/json">
-<div id="fileInfo" class="hint">Elige el .transcript.json que generaste en tu PC.</div>
-</section>
+<main>
 
-<section>
-<h2>2. Montaje</h2>
-<label for="format">Formato final</label>
-<select id="format">
-    <option value="short">Short / Reel (vertical)</option>
-    <option value="long">Video largo (YouTube)</option>
-</select>
-<label for="duration">DuraciÃ³n objetivo</label>
-<input id="duration" type="text" value="60s" placeholder="45s Â· 1:30 Â· 8m">
-<label for="notes">Notas para la IA (opcional)</label>
-<textarea id="notes" placeholder="Tono, quÃ© priorizar, quÃ© evitarâ¦"></textarea>
+  <!-- ==================== TRANSCRIBIR ==================== -->
+  <section id="tab-transcribe" class="panel is-active">
+    <div class="card">
+      <h2>Audio o video</h2>
+      <label class="filepick">
+        <input id="tFile" type="file" accept="audio/*,video/mp4,video/quicktime,.m4a,.mp3,.wav,.mp4,.mov">
+        <span id="tFileName">Elegir archivo</span>
+      </label>
+      <p class="hint">Un audio m4a o mp3 es lo más ligero. Un MP4 de una hora también sirve, pero tarda más en subir.</p>
+    </div>
 
-<p><div class="row">
-<button id="runBtn">Generar hoja de ruta</button>
-&lt;button id=&#8220;cancelBtn&#8221; class=&#8220;danger&#8221; disabled&gt;Cancelar</button>
-</div>
-<progress id="progress" max="1" value="0"></progress>
-<div id="status">Listo.</div></p>
+    <div class="card">
+      <h2>Transcripción</h2>
+      <label class="field" for="tLang">Idioma</label>
+      <select id="tLang">
+        <option value="auto">Mixto (español e inglés)</option>
+        <option value="es">Español</option>
+        <option value="en">Inglés</option>
+      </select>
+      <div class="actions">
+        <button id="tRun" class="primary">Transcribir con Gemini</button>
+        <button id="tCancel" class="danger" disabled>Cancelar</button>
+      </div>
+      <progress id="tProgress" max="1" value="0"></progress>
+      <p id="tStatus" class="status" role="status">Listo.</p>
+    </div>
 
-</section>
+    <div id="tResultCard" class="card" hidden>
+      <h2>Resultado</h2>
+      <p id="tSummary" class="hint"></p>
+      <div class="actions">
+        <button id="tToPlan" class="primary">Planificar con esta transcripción</button>
+        <button id="tDownload" class="secondary">Descargar .transcript.json</button>
+      </div>
+    </div>
+  </section>
 
-<section>
-<h2>3. Hoja de ruta</h2>
-<textarea id="output" readonly placeholder="La hoja de ruta aparecerÃ¡ aquÃ­."></textarea>
-<div class="row">
-    <button id="copyBtn" class="secondary" disabled>Copiar</button>
-    <button id="downloadBtn" class="secondary" disabled>Descargar .md</button>
-</div>
-</section>
+  <!-- ==================== PLANIFICAR ==================== -->
+  <section id="tab-plan" class="panel">
+    <div class="card">
+      <h2>Transcripción</h2>
+      <p id="pSource" class="hint">Sin transcripción.</p>
+      <label class="field" for="pFile">Usar otro .transcript.json (opcional)</label>
+      <input id="pFile" type="file" accept=".json,application/json">
+    </div>
 
-<section>
-<h2>Ajustes</h2>
-<label for="apiKey">Clave de Gemini (solo se guarda en este iPad)</label>
-<input id="apiKey" type="password" autocomplete="off" placeholder="AIzaâ¦">
-<label for="model">Modelo</label>
-<input id="model" type="text" value="gemini-2.5-flash">
-<div class="row">
-    <button id="saveSettingsBtn" class="secondary">Guardar ajustes</button>
-</div>
-<div class="hint">Consigue la clave gratis en aistudio.google.com/apikey.</div>
-</section>
+    <div class="card">
+      <h2>Montaje</h2>
+      <div class="grid2">
+        <div>
+          <label class="field" for="pFormat">Formato final</label>
+          <select id="pFormat">
+            <option value="short">Short / Reel (vertical)</option>
+            <option value="long">Video largo (YouTube)</option>
+          </select>
+        </div>
+        <div>
+          <label class="field" for="pDuration">Duración objetivo</label>
+          <input id="pDuration" type="text" value="60s" placeholder="45s · 1:30 · 8m">
+        </div>
+      </div>
+      <label class="field" for="pNotes">Notas para la IA (opcional)</label>
+      <textarea id="pNotes" rows="3" placeholder="Tono, qué priorizar, qué evitar…"></textarea>
+      <div class="actions">
+        <button id="pRun" class="primary">Generar hoja de ruta</button>
+        <button id="pCancel" class="danger" disabled>Cancelar</button>
+      </div>
+      <progress id="pProgress" max="1" value="0"></progress>
+      <p id="pStatus" class="status" role="status">Listo.</p>
+    </div>
 
-<p><script type="module" src="./app.js"></script>
+    <div class="card">
+      <h2>Hoja de ruta</h2>
+      <textarea id="pOutput" class="output" readonly placeholder="La hoja de ruta aparecerá aquí."></textarea>
+      <div class="actions">
+        <button id="pCopy" class="secondary" disabled>Copiar</button>
+        <button id="pDownload" class="secondary" disabled>Descargar .md</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== AJUSTES ==================== -->
+  <section id="tab-settings" class="panel">
+    <div class="card">
+      <h2>Gemini</h2>
+      <label class="field" for="apiKey">Clave de Gemini</label>
+      <input id="apiKey" type="password" autocomplete="off" placeholder="AIza…">
+      <label class="field" for="model">Modelo</label>
+      <input id="model" type="text" value="gemini-2.5-flash">
+      <div class="actions">
+        <button id="saveSettings" class="primary">Guardar ajustes</button>
+      </div>
+      <p id="settingsStatus" class="status" role="status"></p>
+      <p class="hint">La clave se guarda solo en este iPad. Consíguela gratis en aistudio.google.com/apikey.</p>
+    </div>
+
+    <div class="card">
+      <h2>Datos</h2>
+      <div class="actions">
+        <button id="clearTranscript" class="secondary">Borrar transcripción guardada</button>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script type="module" src="./app.js"></script>
 </body>
-</html></p>
+</html>
