@@ -26,6 +26,11 @@ const state = {
   pBusy: false,
   lastMarkdown: "",
   lastStem: "plan",
+  // Progreso del plan: fracción real y mensaje, más un temporizador visual.
+  pFrac: 0,
+  pMsg: "",
+  pTick: null,
+  pWaitSince: 0,
 };
 
 // ================= Pestañas =================
@@ -40,7 +45,6 @@ function showTab(name) {
 }
 
 // ================= Ajustes =================
-// Cada campo se guarda al escribir, así no depende de pulsar el botón.
 function bindSetting(inputId, storageKey, fallback = "") {
   const el = $(inputId);
   el.value = localStorage.getItem(storageKey) || fallback;
@@ -222,19 +226,20 @@ $("pRun").onclick = async () => {
   $("pCopy").disabled = true;
   $("pDownload").disabled = true;
   $("pOutput").value = "Procesando…";
+  startPlanTicker();
 
   try {
     const result = await plan(transcript, req, {
       settings,
       cancel,
-      onProgress: (done, total, msg) => progress("p", total ? done / total : 0, msg),
+      onProgress: (done, total, msg) => setPlanProgress(total ? done / total : 0, msg),
     });
     state.lastMarkdown = planToMarkdown(result);
     state.lastStem = `${stem(transcript.source)}.${req.format}-${Math.round(req.targetSeconds)}s.${settings.provider}.plan`;
     $("pOutput").value = state.lastMarkdown;
     $("pCopy").disabled = false;
     $("pDownload").disabled = false;
-    progress("p", 1, `Listo: ${result.cuts.length} cortes · ${Math.round(result.totalSeconds)} s estimados`);
+    setPlanProgress(1, `Listo: ${result.cuts.length} cortes · ${Math.round(result.totalSeconds)} s estimados`);
   } catch (e) {
     $("pOutput").value = "";
     if (isCancel(e)) {
@@ -243,6 +248,7 @@ $("pRun").onclick = async () => {
       say($("pStatus"), `Error: ${e.message || e}`, true);
     }
   } finally {
+    stopPlanTicker();
     state.pBusy = false;
     setBusy("p", false);
   }
@@ -253,6 +259,37 @@ $("pCancel").onclick = () => {
   $("pCancel").disabled = true;
   say($("pStatus"), "Cancelando…");
 };
+
+// Actualiza la barra con el avance real (tramos completados) y muestra
+// la espera en curso. Así se distingue "avanzando" de "atascado".
+function setPlanProgress(frac, msg) {
+  state.pFrac = Math.max(0, Math.min(1, frac));
+  state.pMsg = msg;
+  state.pWaitSince = Date.now();
+  renderPlanProgress();
+}
+
+function renderPlanProgress() {
+  $("pProgress").value = state.pFrac;
+  const pct = Math.round(state.pFrac * 100);
+  const secs = Math.floor((Date.now() - state.pWaitSince) / 1000);
+  const waiting = state.pBusy && state.pFrac < 1 ? `  · esperando respuesta de la IA (${secs} s)` : "";
+  say($("pStatus"), `${pct} %  ${state.pMsg}${waiting}`);
+}
+
+function startPlanTicker() {
+  stopPlanTicker();
+  state.pFrac = 0;
+  state.pMsg = "Preparando…";
+  state.pWaitSince = Date.now();
+  state.pTick = setInterval(renderPlanProgress, 1000);
+  renderPlanProgress();
+}
+
+function stopPlanTicker() {
+  if (state.pTick) clearInterval(state.pTick);
+  state.pTick = null;
+}
 
 $("pCopy").onclick = async () => {
   try {
