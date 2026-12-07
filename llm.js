@@ -45,13 +45,12 @@ function sleep(ms, cancel) {
 }
 
 function buildRequest(provider, apiKey, model, system, prompt) {
-  if (provider === "zai") {
+   if (provider === "zai") {
     return {
       url: ZAI_URL,
       headers: {
         "Content-Type": "application/json",
-        "Authorization": `Bearer ${apiKey}`,
-        "Accept-Language": "es-ES,es",
+        "X-Proxy-Token": settings_proxyToken(),
       },
       body: {
         model,
