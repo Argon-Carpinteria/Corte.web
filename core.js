@@ -1,14 +1,12 @@
-// Lógica de ClipScout (espejo JavaScript de la versión Python). v5: bordes que terminan
-// en fin de frase y no invaden el tramo vecino.
+// Lógica de ClipScout (espejo JavaScript de la versión Python). v6: proveedor de IA
+// intercambiable (Gemini o z.ai) mediante llm.js. El resto de la lógica no cambia.
+
+import { generateJson, LLMBadOutput, LLMError, Cancelled } from "./llm.js";
+export { Cancelled, LLMError, LLMBadOutput };
 
 // ===================== Errores =====================
 export class PlanError extends Error {}
-export class LLMError extends Error {}
-export class LLMBadOutput extends LLMError {}
 export class ValidationError extends Error {}
-export class Cancelled extends Error {
-  constructor() { super("Cancelado"); this.name = "CancelledError"; }
-}
 
 // ===================== Catálogo de Resolve (iPad, versión gratuita) =====================
 export const CATALOG = {
@@ -58,7 +56,7 @@ function describe(kind) {
 }
 
 // ===================== Prompts =====================
-export const PROMPT_VERSION = "v5";
+export const PROMPT_VERSION = "v6";
 
 export const CLIP_LIMITS = {
   short: { min: 3, max: 30 },
@@ -190,104 +188,11 @@ export function fmtTimecode(t, fps) {
 
 const round3 = (x) => Math.round(x * 1000) / 1000;
 
-// ===================== Cliente Gemini =====================
-const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
-let lastCall = 0;
-
-export function parseJsonText(text) {
-  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  let data;
-  try {
-    data = JSON.parse(cleaned);
-  } catch (e) {
-    throw new LLMBadOutput(`La respuesta no es JSON válido: ${e.message}`);
-  }
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
-    throw new LLMBadOutput("La respuesta JSON debe ser un objeto.");
-  }
-  return data;
-}
-
-function sleep(ms, cancel) {
-  return new Promise((resolve, reject) => {
-    const end = Date.now() + ms;
-    const tick = () => {
-      if (cancel?.cancelled) return reject(new Cancelled());
-      const left = end - Date.now();
-      if (left <= 0) return resolve();
-      setTimeout(tick, Math.min(250, left));
-    };
-    tick();
-  });
-}
-
-export async function generateJson({ settings, system, prompt, cancel }) {
-  if (!settings.apiKey) throw new LLMError("Falta la clave de Gemini. Añádela en Ajustes.");
-  const url = `${API_BASE}/models/${encodeURIComponent(settings.model)}:generateContent`;
-  const headers = { "Content-Type": "application/json", "x-goog-api-key": settings.apiKey };
-  const body = {
-    systemInstruction: { parts: [{ text: system }] },
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
-    generationConfig: { responseMimeType: "application/json", temperature: 0.3 },
-  };
-  const attempts = settings.maxRetries + 1;
-
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    const wait = lastCall + settings.minInterval * 1000 - Date.now();
-    if (wait > 0) await sleep(wait, cancel);
-    lastCall = Date.now();
-    const backoff = Math.min(90, 8 * 2 ** (attempt - 1)) + Math.random() * 2;
-
-    let resp;
-    try {
-      resp = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
-    } catch (e) {
-      if (attempt < attempts) { await sleep(backoff * 1000, cancel); continue; }
-      throw new LLMError(`Sin conexión con Gemini (red o bloqueo CORS): ${e.message}`);
-    }
-
-    if (resp.ok) {
-      const data = await resp.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) throw new LLMBadOutput("Respuesta vacía (puede haber sido bloqueada por filtros).");
-      return parseJsonText(text);
-    }
-    if ([429, 500, 502, 503, 504].includes(resp.status) && attempt < attempts) {
-      await sleep(backoff * 1000, cancel);
-      continue;
-    }
-    if (resp.status === 429) throw new LLMError("Límite de la API gratuita alcanzado. Espera unos minutos.");
-    if ([400, 401, 403].includes(resp.status)) {
-      throw new LLMError(`Gemini rechazó la petición (${resp.status}). Revisa la clave en Ajustes.`);
-    }
-    if (resp.status === 404) throw new LLMError(`Modelo no encontrado: "${settings.model}".`);
-    const detail = (await resp.text()).slice(0, 200);
-    throw new LLMError(`Error ${resp.status} de Gemini: ${detail}`);
-  }
-  throw new LLMError("Se agotaron los reintentos.");
-}
-
-async function callValidated(system, prompt, validate, opts) {
-  try {
-    return validate(await generateJson({ ...opts, system, prompt }));
-  } catch (e) {
-    if (!(e instanceof LLMBadOutput || e instanceof ValidationError)) throw e;
-    if (opts.cancel?.cancelled) throw new Cancelled();
-    const retry = `${prompt}\n\nTu respuesta anterior no fue válida: ${e.message}\nCorrígela y responde SOLO con el JSON pedido.`;
-    try {
-      return validate(await generateJson({ ...opts, system, prompt: retry }));
-    } catch (e2) {
-      if (e2 instanceof Cancelled) throw e2;
-      throw new PlanError(`La IA no devolvió un resultado válido: ${e2.message}`);
-    }
-  }
-}
-
 // ===================== Planificador =====================
-const PAD_IN = 0.25;        // margen antes de la primera palabra (s)
-const PAD_OUT = 0.35;       // margen después de la última palabra (s)
-const GUARD = 0.12;         // guarda para no pisar el tramo vecino (s)
-const SENTENCE_GAP = 1.0;   // pausa máxima para seguir una frase al segmento siguiente (s)
+const PAD_IN = 0.25;
+const PAD_OUT = 0.35;
+const GUARD = 0.12;
+const SENTENCE_GAP = 1.0;
 const SPEED_MIN = 1.0;
 const SPEED_MAX = 1.25;
 const MAX_EXTRA_PASSES = 2;
@@ -312,7 +217,6 @@ export function buildWindows(segments, maxSeconds) {
   return windows;
 }
 
-// Amplía el grupo [i..j] hasta el final de la frase, si la pausa es corta y no supera maxSec.
 export function extendToSentence(segments, i, j, maxSec) {
   let end = j;
   while (end + 1 < segments.length && !SENTENCE_END.test(segments[end].text.trim())) {
@@ -324,7 +228,6 @@ export function extendToSentence(segments, i, j, maxSec) {
   return end;
 }
 
-// Bordes del clip [i..j]: inicio sin invadir el segmento anterior, final sin invadir el siguiente.
 export function clipTimes(segments, i, j, duration) {
   const first = segments[i];
   const last = segments[j];
@@ -334,17 +237,12 @@ export function clipTimes(segments, i, j, duration) {
   const t0 = first.words?.length ? first.words[0].start : first.start;
   const t1 = last.words?.length ? last.words[last.words.length - 1].end : last.end;
 
-  // Inicio: como mucho PAD_IN antes, sin pasar del punto medio de la pausa con el anterior.
   const leftLimit = prev ? prev.end + (t0 - prev.end) * 0.5 : 0;
   let start = Math.max(leftLimit, t0 - PAD_IN);
   start = Math.min(start, t0);
 
-  // Final: como mucho PAD_OUT después, nunca pisando el inicio del siguiente tramo.
-  // Si el siguiente empieza antes de t1 (timestamps solapados), se respeta t1.
   let rightLimit = duration;
-  if (next) {
-    rightLimit = Math.max(t1, next.start - GUARD);
-  }
+  if (next) rightLimit = Math.max(t1, next.start - GUARD);
   let end = Math.min(t1 + PAD_OUT, rightLimit);
   end = Math.max(end, t1);
 
@@ -454,11 +352,29 @@ function parseMoments(data, validIds) {
   return out;
 }
 
+// ---------- Llamada con validación y un reintento ----------
+async function callValidated(system, prompt, validate, opts) {
+  try {
+    return validate(await generateJson({ ...opts, system, prompt }));
+  } catch (e) {
+    if (!(e instanceof LLMBadOutput || e instanceof ValidationError)) throw e;
+    if (opts.cancel?.cancelled) throw new Cancelled();
+    const retry = `${prompt}\n\nTu respuesta anterior no fue válida: ${e.message}\nCorrígela y responde SOLO con el JSON pedido.`;
+    try {
+      return validate(await generateJson({ ...opts, system, prompt: retry }));
+    } catch (e2) {
+      if (e2 instanceof Cancelled) throw e2;
+      throw new PlanError(`La IA no devolvió un resultado válido: ${e2.message}`);
+    }
+  }
+}
+
 async function mapWindow(windowSegs, opts, windowMinutes, limits, context, excludedIds = []) {
   const text = windowSegs.map((s) => `[${s.id}] ${fmtClock(s.start)} ${s.text}`).join("\n");
   const minMoments = Math.max(4, Math.round(windowMinutes * 2));
+  const { provider, model } = opts.settings;
   const key = "cs.map." + hash(
-    `${PROMPT_VERSION}|${opts.settings.model}|${minMoments}|${limits.min}-${limits.max}|${context}|${excludedIds.join(",")}|${text}`
+    `${PROMPT_VERSION}|${provider}|${model}|${minMoments}|${limits.min}-${limits.max}|${context}|${excludedIds.join(",")}|${text}`
   );
   try {
     const cached = localStorage.getItem(key);
@@ -531,7 +447,6 @@ async function findCandidates(transcript, windows, opts, steps, windowMinutes, l
   for (const { i, j, m } of raw) {
     if (i === undefined || j === undefined) continue;
     for (const [a0, b0] of splitGroups(segments, i, j, limits.max)) {
-      // Termina en fin de frase, siempre que no se pase del límite de duración.
       const b = extendToSentence(segments, a0, b0, limits.max);
       const [start, end] = clipTimes(segments, a0, b, transcript.duration);
       const d = end - start;
