@@ -12,7 +12,7 @@ export const PROVIDERS = {
   zai: { label: "z.ai (GLM)", defaultModel: "glm-5.4" },
 };
 
-const ZAI_URL = "https://api.z.ai/api/paas/v4/chat/completions";
+const ZAI_URL = "https://clipscout-zai.anybodyscary.workers.dev/"
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const RETRYABLE = new Set([429, 500, 502, 503, 504]);
 const lastCall = {};
