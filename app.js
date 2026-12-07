@@ -1,6 +1,7 @@
 window.__clipscoutReady = true;
 
-import { parseDuration, plan, planToMarkdown, fmtClock, Cancelled, PROVIDERS } from "./core.js";
+import { parseDuration, plan, planToMarkdown, fmtClock, Cancelled } from "./core.js";
+import { PROVIDERS } from "./llm.js";
 import { transcribeFile } from "./transcribe.js";
 
 const $ = (id) => document.getElementById(id);
@@ -39,10 +40,20 @@ function showTab(name) {
 }
 
 // ================= Ajustes =================
-$("apiKey").value = localStorage.getItem(K.apiKey) || "";
-$("model").value = localStorage.getItem(K.model) || DEFAULT_GEMINI;
-$("zaiKey").value = localStorage.getItem(K.zaiKey) || "";
-$("zaiModel").value = localStorage.getItem(K.zaiModel) || DEFAULT_ZAI;
+// Cada campo se guarda al escribir, así no depende de pulsar el botón.
+function bindSetting(inputId, storageKey, fallback = "") {
+  const el = $(inputId);
+  el.value = localStorage.getItem(storageKey) || fallback;
+  el.addEventListener("input", () => {
+    localStorage.setItem(storageKey, el.value.trim());
+    say($("settingsStatus"), "Guardado en este iPad.");
+  });
+}
+
+bindSetting("apiKey", K.apiKey);
+bindSetting("model", K.model, DEFAULT_GEMINI);
+bindSetting("zaiKey", K.zaiKey);
+bindSetting("zaiModel", K.zaiModel, DEFAULT_ZAI);
 
 $("saveSettings").onclick = () => {
   localStorage.setItem(K.apiKey, $("apiKey").value.trim());
@@ -71,7 +82,7 @@ $("tFile").addEventListener("change", () => {
 
 $("tRun").onclick = async () => {
   if (state.tBusy) return;
-  const apiKey = localStorage.getItem(K.apiKey)?.trim() || "";
+  const apiKey = (localStorage.getItem(K.apiKey) || "").trim();
   if (!apiKey) return say($("tStatus"), "Primero guarda tu clave de Gemini en Ajustes.", true);
   if (!state.tFile) return say($("tStatus"), "Elige primero un archivo de audio o video.", true);
 
@@ -99,7 +110,7 @@ $("tRun").onclick = async () => {
     if (isCancel(e)) {
       say($("tStatus"), "Cancelado. Si vuelves a pulsar Transcribir, el archivo ya subido se reutiliza.");
     } else {
-      say($("tStatus"), e.message, true);
+      say($("tStatus"), e.message || String(e), true);
     }
   } finally {
     state.tBusy = false;
@@ -201,7 +212,7 @@ $("pRun").onclick = async () => {
       context: $("pContext").value.trim(),
     };
   } catch (e) {
-    return say($("pStatus"), e.message, true);
+    return say($("pStatus"), e.message || String(e), true);
   }
 
   const cancel = { cancelled: false };
@@ -284,7 +295,7 @@ function readStoredTranscript() {
 }
 
 function isCancel(e) {
-  return e?.name === "CancelledError";
+  return e?.name === "CancelledError" || e instanceof Cancelled;
 }
 
 function progress(prefix, frac, msg) {
