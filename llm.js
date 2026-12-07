@@ -139,3 +139,6 @@ export async function generateJson({ settings, system, prompt, cancel }) {
   }
   throw new LLMError("Se agotaron los reintentos.");
 }
+function settings_proxyToken() {
+  return (localStorage.getItem("clipscout.proxyToken") || "").trim();
+}
