@@ -8,8 +8,8 @@ const $ = (id) => document.getElementById(id);
 const K = {
   apiKey: "clipscout.apiKey",
   model: "clipscout.model",
-  zaiKey: "clipscout.zaiKey",
   zaiModel: "clipscout.zaiModel",
+  proxyToken: "clipscout.proxyToken",
   provider: "clipscout.provider",
   transcript: "clipscout.transcript",
   context: "clipscout.context",
@@ -26,7 +26,6 @@ const state = {
   pBusy: false,
   lastMarkdown: "",
   lastStem: "plan",
-  // Progreso del plan: fracción real y mensaje, más un temporizador visual.
   pFrac: 0,
   pMsg: "",
   pTick: null,
@@ -56,14 +55,14 @@ function bindSetting(inputId, storageKey, fallback = "") {
 
 bindSetting("apiKey", K.apiKey);
 bindSetting("model", K.model, DEFAULT_GEMINI);
-bindSetting("zaiKey", K.zaiKey);
 bindSetting("zaiModel", K.zaiModel, DEFAULT_ZAI);
+bindSetting("proxyToken", K.proxyToken);
 
 $("saveSettings").onclick = () => {
   localStorage.setItem(K.apiKey, $("apiKey").value.trim());
   localStorage.setItem(K.model, $("model").value.trim() || DEFAULT_GEMINI);
-  localStorage.setItem(K.zaiKey, $("zaiKey").value.trim());
   localStorage.setItem(K.zaiModel, $("zaiModel").value.trim() || DEFAULT_ZAI);
+  localStorage.setItem(K.proxyToken, $("proxyToken").value.trim());
   say($("settingsStatus"), "Ajustes guardados en este iPad.");
 };
 
@@ -178,7 +177,7 @@ function analysisSettings() {
   if (provider === "zai") {
     return {
       provider,
-      apiKey: (localStorage.getItem(K.zaiKey) || "").trim(),
+      apiKey: "",
       model: (localStorage.getItem(K.zaiModel) || DEFAULT_ZAI).trim(),
       minInterval: 4,
       maxRetries: 4,
@@ -205,7 +204,12 @@ $("pRun").onclick = async () => {
   try {
     settings = analysisSettings();
     const name = PROVIDERS[settings.provider].label;
-    if (!settings.apiKey) throw new Error(`Guarda la clave de ${name} en Ajustes y vuelve a pulsar.`);
+    if (settings.provider === "gemini" && !settings.apiKey) {
+      throw new Error(`Guarda la clave de ${name} en Ajustes y vuelve a pulsar.`);
+    }
+    if (settings.provider === "zai" && !(localStorage.getItem(K.proxyToken) || "").trim()) {
+      throw new Error("Guarda el código del proxy de z.ai en Ajustes y vuelve a pulsar.");
+    }
     transcript = currentTranscript();
     if (!transcript) throw new Error("No hay transcripción. Genera una en la pestaña Transcribir o elige un archivo.");
     req = {
@@ -260,8 +264,6 @@ $("pCancel").onclick = () => {
   say($("pStatus"), "Cancelando…");
 };
 
-// Actualiza la barra con el avance real (tramos completados) y muestra
-// la espera en curso. Así se distingue "avanzando" de "atascado".
 function setPlanProgress(frac, msg) {
   state.pFrac = Math.max(0, Math.min(1, frac));
   state.pMsg = msg;
