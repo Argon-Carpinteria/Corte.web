@@ -1,5 +1,4 @@
-// Cliente de IA con dos proveedores: Gemini (Google) y z.ai (GLM).
-// Ambos reciben (system, prompt) y devuelven un objeto JSON.
+// Cliente de IA: Gemini (directo) y z.ai (vía proxy en Cloudflare Workers).
 
 export class LLMError extends Error {}
 export class LLMBadOutput extends LLMError {}
@@ -12,7 +11,8 @@ export const PROVIDERS = {
   zai: { label: "z.ai (GLM)", defaultModel: "glm-5.4" },
 };
 
-const ZAI_URL = "https://clipscout-zai.anybodyscary.workers.dev/"
+// URL de tu Worker de Cloudflare (termina en /).
+const ZAI_PROXY_URL = "https://clipscout-zai.anybodyscary.workers.dev/";
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const RETRYABLE = new Set([429, 500, 502, 503, 504]);
 const lastCall = {};
@@ -45,12 +45,12 @@ function sleep(ms, cancel) {
 }
 
 function buildRequest(provider, apiKey, model, system, prompt) {
-   if (provider === "zai") {
+  if (provider === "zai") {
     return {
-      url: ZAI_URL,
+      url: ZAI_PROXY_URL,
       headers: {
         "Content-Type": "application/json",
-        "X-Proxy-Token": settings_proxyToken(),
+        "X-Proxy-Token": (localStorage.getItem("clipscout.proxyToken") || "").trim(),
       },
       body: {
         model,
@@ -97,7 +97,9 @@ async function errorDetail(resp) {
 export async function generateJson({ settings, system, prompt, cancel }) {
   const provider = settings.provider in PROVIDERS ? settings.provider : "gemini";
   const name = PROVIDERS[provider].label;
-  if (!settings.apiKey) throw new LLMError(`Falta la clave de ${name}. Añádela en Ajustes.`);
+  if (provider === "gemini" && !settings.apiKey) {
+    throw new LLMError(`Falta la clave de ${name}. Añádela en Ajustes.`);
+  }
 
   const model = settings.model || PROVIDERS[provider].defaultModel;
   const req = buildRequest(provider, settings.apiKey, model, system, prompt);
@@ -114,9 +116,7 @@ export async function generateJson({ settings, system, prompt, cancel }) {
       resp = await fetch(req.url, { method: "POST", headers: req.headers, body: JSON.stringify(req.body) });
     } catch (e) {
       if (attempt < attempts) { await sleep(backoff * 1000, cancel); continue; }
-      throw new LLMError(
-        `Sin conexión con ${name} (red o bloqueo CORS del navegador): ${e.message}`
-      );
+      throw new LLMError(`Sin conexión con ${name} (red o bloqueo CORS del navegador): ${e.message}`);
     }
 
     if (resp.ok) {
@@ -132,13 +132,10 @@ export async function generateJson({ settings, system, prompt, cancel }) {
     }
     if (resp.status === 429) throw new LLMError(`Límite de ${name} alcanzado. Espera unos minutos.`);
     if ([400, 401, 403].includes(resp.status)) {
-      throw new LLMError(`${name} rechazó la petición (${resp.status}). Revisa la clave y el modelo en Ajustes. ${await errorDetail(resp)}`);
+      throw new LLMError(`${name} rechazó la petición (${resp.status}). ${await errorDetail(resp)}`);
     }
     if (resp.status === 404) throw new LLMError(`Modelo no encontrado en ${name}: "${model}".`);
     throw new LLMError(`Error ${resp.status} de ${name}: ${await errorDetail(resp)}`);
   }
   throw new LLMError("Se agotaron los reintentos.");
-}
-function settings_proxyToken() {
-  return (localStorage.getItem("clipscout.proxyToken") || "").trim();
 }
