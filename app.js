@@ -1,16 +1,20 @@
 window.__clipscoutReady = true;
 
-import { parseDuration, plan, planToMarkdown, fmtClock, Cancelled } from "./core.js";
+import { parseDuration, plan, planToMarkdown, fmtClock, Cancelled, PROVIDERS } from "./core.js";
 import { transcribeFile } from "./transcribe.js";
 
 const $ = (id) => document.getElementById(id);
 const K = {
   apiKey: "clipscout.apiKey",
   model: "clipscout.model",
+  zaiKey: "clipscout.zaiKey",
+  zaiModel: "clipscout.zaiModel",
+  provider: "clipscout.provider",
   transcript: "clipscout.transcript",
   context: "clipscout.context",
 };
-const DEFAULT_MODEL = "gemini-2.5-flash";
+const DEFAULT_GEMINI = "gemini-2.5-flash";
+const DEFAULT_ZAI = "glm-5.4";
 
 const state = {
   tFile: null,
@@ -36,11 +40,15 @@ function showTab(name) {
 
 // ================= Ajustes =================
 $("apiKey").value = localStorage.getItem(K.apiKey) || "";
-$("model").value = localStorage.getItem(K.model) || DEFAULT_MODEL;
+$("model").value = localStorage.getItem(K.model) || DEFAULT_GEMINI;
+$("zaiKey").value = localStorage.getItem(K.zaiKey) || "";
+$("zaiModel").value = localStorage.getItem(K.zaiModel) || DEFAULT_ZAI;
 
 $("saveSettings").onclick = () => {
   localStorage.setItem(K.apiKey, $("apiKey").value.trim());
-  localStorage.setItem(K.model, $("model").value.trim() || DEFAULT_MODEL);
+  localStorage.setItem(K.model, $("model").value.trim() || DEFAULT_GEMINI);
+  localStorage.setItem(K.zaiKey, $("zaiKey").value.trim());
+  localStorage.setItem(K.zaiModel, $("zaiModel").value.trim() || DEFAULT_ZAI);
   say($("settingsStatus"), "Ajustes guardados en este iPad.");
 };
 
@@ -52,7 +60,7 @@ $("clearTranscript").onclick = () => {
   say($("settingsStatus"), "Transcripción guardada borrada.");
 };
 
-// ================= Transcribir =================
+// ================= Transcribir (siempre con Gemini) =================
 $("tFile").addEventListener("change", () => {
   state.tFile = $("tFile").files[0] || null;
   $("tFileName").textContent = state.tFile ? state.tFile.name : "Elegir archivo";
@@ -63,7 +71,7 @@ $("tFile").addEventListener("change", () => {
 
 $("tRun").onclick = async () => {
   if (state.tBusy) return;
-  const apiKey = getApiKey();
+  const apiKey = localStorage.getItem(K.apiKey)?.trim() || "";
   if (!apiKey) return say($("tStatus"), "Primero guarda tu clave de Gemini en Ajustes.", true);
   if (!state.tFile) return say($("tStatus"), "Elige primero un archivo de audio o video.", true);
 
@@ -76,7 +84,7 @@ $("tRun").onclick = async () => {
   try {
     const transcript = await transcribeFile({
       apiKey,
-      model: localStorage.getItem(K.model) || DEFAULT_MODEL,
+      model: localStorage.getItem(K.model) || DEFAULT_GEMINI,
       file: state.tFile,
       lang: $("tLang").value,
       cancel,
@@ -129,6 +137,11 @@ $("pContext").addEventListener("input", () => {
   localStorage.setItem(K.context, $("pContext").value);
 });
 
+$("pProvider").value = localStorage.getItem(K.provider) || "gemini";
+$("pProvider").addEventListener("change", () => {
+  localStorage.setItem(K.provider, $("pProvider").value);
+});
+
 $("pFile").addEventListener("change", async () => {
   const f = $("pFile").files[0];
   state.pFileTranscript = null;
@@ -145,13 +158,38 @@ $("pFile").addEventListener("change", async () => {
   refreshPlanSource();
 });
 
+// Configuración del proveedor elegido en Planificar.
+function analysisSettings() {
+  const provider = $("pProvider").value;
+  if (provider === "zai") {
+    return {
+      provider,
+      apiKey: localStorage.getItem(K.zaiKey)?.trim() || "",
+      model: localStorage.getItem(K.zaiModel) || DEFAULT_ZAI,
+      minInterval: 4,
+      maxRetries: 4,
+      mapWindowMinutes: 15,
+    };
+  }
+  return {
+    provider: "gemini",
+    apiKey: localStorage.getItem(K.apiKey)?.trim() || "",
+    model: localStorage.getItem(K.model) || DEFAULT_GEMINI,
+    minInterval: 6,
+    maxRetries: 4,
+    mapWindowMinutes: 15,
+  };
+}
+
 $("pRun").onclick = async () => {
   if (state.pBusy) return;
   let req;
   let transcript;
-  const apiKey = getApiKey();
+  let settings;
   try {
-    if (!apiKey) throw new Error("Primero guarda tu clave de Gemini en Ajustes.");
+    settings = analysisSettings();
+    const name = PROVIDERS[settings.provider].label;
+    if (!settings.apiKey) throw new Error(`Guarda la clave de ${name} en Ajustes.`);
     transcript = currentTranscript();
     if (!transcript) throw new Error("No hay transcripción. Genera una en la pestaña Transcribir o elige un archivo.");
     req = {
@@ -175,18 +213,12 @@ $("pRun").onclick = async () => {
 
   try {
     const result = await plan(transcript, req, {
-      settings: {
-        apiKey,
-        model: localStorage.getItem(K.model) || DEFAULT_MODEL,
-        minInterval: 6,
-        maxRetries: 4,
-        mapWindowMinutes: 15,
-      },
+      settings,
       cancel,
       onProgress: (done, total, msg) => progress("p", total ? done / total : 0, msg),
     });
     state.lastMarkdown = planToMarkdown(result);
-    state.lastStem = `${stem(transcript.source)}.${req.format}-${Math.round(req.targetSeconds)}s.plan`;
+    state.lastStem = `${stem(transcript.source)}.${req.format}-${Math.round(req.targetSeconds)}s.${settings.provider}.plan`;
     $("pOutput").value = state.lastMarkdown;
     $("pCopy").disabled = false;
     $("pDownload").disabled = false;
@@ -250,10 +282,6 @@ function readStoredTranscript() {
   }
 }
 
-function getApiKey() {
-  return (localStorage.getItem(K.apiKey) || "").trim();
-}
-
 function isCancel(e) {
   return e?.name === "CancelledError";
 }
@@ -272,7 +300,7 @@ function say(el, text, isError = false) {
 function setBusy(prefix, busy) {
   const inputs = prefix === "t"
     ? ["tFile", "tLang"]
-    : ["pFile", "pFormat", "pDuration", "pNotes", "pContext"];
+    : ["pProvider", "pFile", "pFormat", "pDuration", "pNotes", "pContext"];
   $(`${prefix}Run`).disabled = busy;
   $(`${prefix}Cancel`).disabled = !busy;
   for (const id of inputs) $(id).disabled = busy;
