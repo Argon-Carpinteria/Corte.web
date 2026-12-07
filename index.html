@@ -132,11 +132,11 @@
 
     <div class="card">
       <h2>z.ai</h2>
-      <label class="field" for="zaiKey">Clave de z.ai</label>
-      <input id="zaiKey" type="password" autocomplete="off" placeholder="Clave de API de z.ai">
       <label class="field" for="zaiModel">Modelo</label>
       <input id="zaiModel" type="text" value="glm-5.4">
-      <p class="hint">Se usa solo para el análisis de momentos y la dirección de edición.</p>
+      <label class="field" for="proxyToken">Código del proxy de z.ai</label>
+      <input id="proxyToken" type="password" autocomplete="off" placeholder="El PROXY_TOKEN del Worker">
+      <p class="hint">La clave de z.ai vive en el Worker de Cloudflare, no en este iPad. Aquí solo va el código del proxy.</p>
     </div>
 
     <div class="card">
@@ -185,6 +185,6 @@
     }
   }, 4000);
 </script>
-<script type="module" src="./app.js?v=5"></script>
+<script type="module" src="./app.js?v=6"></script>
 </body>
 </html>
