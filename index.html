@@ -31,7 +31,7 @@
         <input id="tFile" type="file" accept="audio/*,video/mp4,video/quicktime,.m4a,.mp3,.wav,.mp4,.mov">
         <span id="tFileName">Elegir archivo</span>
       </label>
-      <p class="hint">Un audio m4a o mp3 es lo más ligero. Un MP4 de una hora también sirve, pero tarda más en subir.</p>
+      <p class="hint">Un audio m4a o mp3 es lo más ligero. La transcripción usa Gemini.</p>
     </div>
 
     <div class="card">
@@ -69,10 +69,20 @@
     </div>
 
     <div class="card">
+      <h2>Modelo de análisis</h2>
+      <label class="field" for="pProvider">Proveedor</label>
+      <select id="pProvider">
+        <option value="gemini">Gemini (gemini-2.5-flash)</option>
+        <option value="zai">z.ai (GLM-5.4)</option>
+      </select>
+      <p class="hint">Se usa la clave y el modelo guardados en Ajustes. Cada proveedor tiene su propia caché.</p>
+    </div>
+
+    <div class="card">
       <h2>Contexto del video</h2>
       <label class="field" for="pContext">¿De qué trata el video? (se recuerda en este iPad)</label>
       <textarea id="pContext" rows="3" placeholder="Ej.: Stream de gameplay de Elden Ring, boss runs y reacciones. Ignorar pausas, comida o charla personal."></textarea>
-      <p class="hint">Gemini usará esto para descartar tramos que no tienen que ver con el tema.</p>
+      <p class="hint">La IA usará esto para descartar tramos que no tienen que ver con el tema.</p>
     </div>
 
     <div class="card">
@@ -117,11 +127,24 @@
       <input id="apiKey" type="password" autocomplete="off" placeholder="AIza…">
       <label class="field" for="model">Modelo</label>
       <input id="model" type="text" value="gemini-2.5-flash">
+      <p class="hint">Consíguela gratis en aistudio.google.com/apikey.</p>
+    </div>
+
+    <div class="card">
+      <h2>z.ai</h2>
+      <label class="field" for="zaiKey">Clave de z.ai</label>
+      <input id="zaiKey" type="password" autocomplete="off" placeholder="Clave de API de z.ai">
+      <label class="field" for="zaiModel">Modelo</label>
+      <input id="zaiModel" type="text" value="glm-5.4">
+      <p class="hint">Se usa solo para el análisis de momentos y la dirección de edición.</p>
+    </div>
+
+    <div class="card">
       <div class="actions">
         <button id="saveSettings" class="primary">Guardar ajustes</button>
       </div>
       <p id="settingsStatus" class="status" role="status"></p>
-      <p class="hint">La clave se guarda solo en este iPad. Consíguela gratis en aistudio.google.com/apikey.</p>
+      <p class="hint">Las claves se guardan solo en este iPad.</p>
     </div>
 
     <div class="card">
@@ -145,7 +168,6 @@
     showError("Error: " + (e.reason && e.reason.message ? e.reason.message : e.reason));
   });
 
-  // Respaldo de pestañas por si app.js no carga.
   document.querySelectorAll(".tab").forEach(function (btn) {
     btn.addEventListener("click", function () {
       document.querySelectorAll(".tab").forEach(function (b) {
@@ -159,10 +181,10 @@
 
   setTimeout(function () {
     if (!window.__clipscoutReady) {
-      showError("La app no terminó de cargar. Revisa app.js, transcribe.js y core.js en la raíz del repositorio.");
+      showError("La app no terminó de cargar. Revisa app.js, core.js, llm.js y transcribe.js en la raíz del repositorio.");
     }
   }, 4000);
 </script>
-<script type="module" src="./app.js?v=4"></script>
+<script type="module" src="./app.js?v=5"></script>
 </body>
 </html>
