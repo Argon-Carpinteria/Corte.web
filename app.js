@@ -1,8 +1,15 @@
+window.__clipscoutReady = true;
+
 import { parseDuration, plan, planToMarkdown, fmtClock, Cancelled } from "./core.js";
 import { transcribeFile } from "./transcribe.js";
 
 const $ = (id) => document.getElementById(id);
-const K = { apiKey: "clipscout.apiKey", model: "clipscout.model", transcript: "clipscout.transcript" };
+const K = {
+  apiKey: "clipscout.apiKey",
+  model: "clipscout.model",
+  transcript: "clipscout.transcript",
+  context: "clipscout.context",
+};
 const DEFAULT_MODEL = "gemini-2.5-flash";
 
 const state = {
@@ -117,6 +124,11 @@ function saveTranscript(transcript) {
 }
 
 // ================= Planificar =================
+$("pContext").value = localStorage.getItem(K.context) || "";
+$("pContext").addEventListener("input", () => {
+  localStorage.setItem(K.context, $("pContext").value);
+});
+
 $("pFile").addEventListener("change", async () => {
   const f = $("pFile").files[0];
   state.pFileTranscript = null;
@@ -147,6 +159,7 @@ $("pRun").onclick = async () => {
       targetSeconds: parseDuration($("pDuration").value),
       tolerance: 0.1,
       notes: $("pNotes").value.trim(),
+      context: $("pContext").value.trim(),
     };
   } catch (e) {
     return say($("pStatus"), e.message, true);
@@ -259,7 +272,7 @@ function say(el, text, isError = false) {
 function setBusy(prefix, busy) {
   const inputs = prefix === "t"
     ? ["tFile", "tLang"]
-    : ["pFile", "pFormat", "pDuration", "pNotes"];
+    : ["pFile", "pFormat", "pDuration", "pNotes", "pContext"];
   $(`${prefix}Run`).disabled = busy;
   $(`${prefix}Cancel`).disabled = !busy;
   for (const id of inputs) $(id).disabled = busy;
