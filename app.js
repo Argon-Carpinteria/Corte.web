@@ -158,23 +158,22 @@ $("pFile").addEventListener("change", async () => {
   refreshPlanSource();
 });
 
-// Configuración del proveedor elegido en Planificar.
 function analysisSettings() {
-  const provider = $("pProvider").value;
+  const provider = $("pProvider").value === "zai" ? "zai" : "gemini";
   if (provider === "zai") {
     return {
       provider,
-      apiKey: localStorage.getItem(K.zaiKey)?.trim() || "",
-      model: localStorage.getItem(K.zaiModel) || DEFAULT_ZAI,
+      apiKey: (localStorage.getItem(K.zaiKey) || "").trim(),
+      model: (localStorage.getItem(K.zaiModel) || DEFAULT_ZAI).trim(),
       minInterval: 4,
       maxRetries: 4,
       mapWindowMinutes: 15,
     };
   }
   return {
-    provider: "gemini",
-    apiKey: localStorage.getItem(K.apiKey)?.trim() || "",
-    model: localStorage.getItem(K.model) || DEFAULT_GEMINI,
+    provider,
+    apiKey: (localStorage.getItem(K.apiKey) || "").trim(),
+    model: (localStorage.getItem(K.model) || DEFAULT_GEMINI).trim(),
     minInterval: 6,
     maxRetries: 4,
     mapWindowMinutes: 15,
@@ -183,13 +182,15 @@ function analysisSettings() {
 
 $("pRun").onclick = async () => {
   if (state.pBusy) return;
+  say($("pStatus"), "Preparando…");
+
   let req;
   let transcript;
   let settings;
   try {
     settings = analysisSettings();
     const name = PROVIDERS[settings.provider].label;
-    if (!settings.apiKey) throw new Error(`Guarda la clave de ${name} en Ajustes.`);
+    if (!settings.apiKey) throw new Error(`Guarda la clave de ${name} en Ajustes y vuelve a pulsar.`);
     transcript = currentTranscript();
     if (!transcript) throw new Error("No hay transcripción. Genera una en la pestaña Transcribir o elige un archivo.");
     req = {
@@ -225,10 +226,10 @@ $("pRun").onclick = async () => {
     progress("p", 1, `Listo: ${result.cuts.length} cortes · ${Math.round(result.totalSeconds)} s estimados`);
   } catch (e) {
     $("pOutput").value = "";
-    if (isCancel(e) || e instanceof Cancelled) {
+    if (isCancel(e)) {
       say($("pStatus"), "Cancelado.");
     } else {
-      say($("pStatus"), e.message, true);
+      say($("pStatus"), `Error: ${e.message || e}`, true);
     }
   } finally {
     state.pBusy = false;
