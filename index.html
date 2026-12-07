@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-title" content="ClipScout">
 <meta name="theme-color" content="#0f1115">
 <title>ClipScout</title>
-<link rel="stylesheet" href="./styles.css?v=3">
+<link rel="stylesheet" href="./styles.css?v=4">
 </head>
 <body>
 
@@ -69,6 +69,13 @@
     </div>
 
     <div class="card">
+      <h2>Contexto del video</h2>
+      <label class="field" for="pContext">¿De qué trata el video? (se recuerda en este iPad)</label>
+      <textarea id="pContext" rows="3" placeholder="Ej.: Stream de gameplay de Elden Ring, boss runs y reacciones. Ignorar pausas, comida o charla personal."></textarea>
+      <p class="hint">Gemini usará esto para descartar tramos que no tienen que ver con el tema.</p>
+    </div>
+
+    <div class="card">
       <h2>Montaje</h2>
       <div class="grid2">
         <div>
@@ -84,7 +91,7 @@
         </div>
       </div>
       <label class="field" for="pNotes">Notas para la IA (opcional)</label>
-      <textarea id="pNotes" rows="3" placeholder="Tono, qué priorizar, qué evitar…"></textarea>
+      <textarea id="pNotes" rows="2" placeholder="Tono, qué priorizar, qué evitar…"></textarea>
       <div class="actions">
         <button id="pRun" class="primary">Generar hoja de ruta</button>
         <button id="pCancel" class="danger" disabled>Cancelar</button>
@@ -128,7 +135,6 @@
 </main>
 
 <script>
-  // Diagnóstico: cualquier error de JavaScript aparece aquí en pantalla.
   function showError(msg) {
     var box = document.getElementById("errorBox");
     box.hidden = false;
@@ -139,7 +145,7 @@
     showError("Error: " + (e.reason && e.reason.message ? e.reason.message : e.reason));
   });
 
-  // Respaldo: pestañas que funcionan aunque app.js no cargue.
+  // Respaldo de pestañas por si app.js no carga.
   document.querySelectorAll(".tab").forEach(function (btn) {
     btn.addEventListener("click", function () {
       document.querySelectorAll(".tab").forEach(function (b) {
@@ -151,13 +157,12 @@
     });
   });
 
-  // Si el módulo principal no llega a cargar, lo avisamos.
   setTimeout(function () {
     if (!window.__clipscoutReady) {
-      showError("La app no terminó de cargar. Revisa que app.js, transcribe.js y core.js estén en la raíz del repositorio con esos nombres exactos.");
+      showError("La app no terminó de cargar. Revisa app.js, transcribe.js y core.js en la raíz del repositorio.");
     }
   }, 4000);
 </script>
-<script type="module" src="./app.js?v=3"></script>
+<script type="module" src="./app.js?v=4"></script>
 </body>
 </html>
