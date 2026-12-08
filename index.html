@@ -123,6 +123,9 @@
 
     <div class="card">
       <h2>Hoja de ruta</h2>
+      <label class="field" for="pOffset">Timecode de inicio de la secuencia en Resolve</label>
+      <input id="pOffset" type="text" value="01:00:00:00" placeholder="01:00:00:00">
+      <p class="hint">Así los tiempos coinciden con el cabezal de Resolve. Usa el mismo fps elegido arriba.</p>
       <textarea id="pOutput" class="output" readonly placeholder="La hoja de ruta aparecerá aquí."></textarea>
       <div class="actions">
         <button id="pCopy" class="secondary" disabled>Copiar</button>
@@ -131,6 +134,8 @@
         <button id="pEdl" class="secondary" disabled>EDL</button>
         <button id="pXml" class="secondary" disabled>XML</button>
       </div>
+      <h2>Marcadores</h2>
+      <div id="pMarkers"></div>
     </div>
   </section>
 
@@ -210,6 +215,6 @@
     }
   }, 4000);
 </script>
-<script type="module" src="./app.js?v=8"></script>
+<script type="module" src="./app.js?v=9"></script>
 </body>
 </html>
