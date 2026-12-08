@@ -7,6 +7,7 @@ import {
 import { PROVIDERS } from "./llm.js";
 import { transcribeFile } from "./transcribe.js";
 import { uploadAudio, analyzeAudio, audioPlanToResult } from "./audio.js";
+
 const $ = (id) => document.getElementById(id);
 const K = {
   apiKey: "clipscout.apiKey",
@@ -283,6 +284,66 @@ $("pRun").onclick = async () => {
     } else {
       say($("pStatus"), `Error: ${e.message || e}`, true);
     }
+    stopPlanTicker();
+    $("pProgress").value = 0;
+  } finally {
+    stopPlanTicker();
+    state.pBusy = false;
+    setBusy("p", false);
+  }
+};
+
+$("pRunAudio").onclick = async () => {
+  if (state.pBusy) return;
+  const apiKey = (localStorage.getItem(K.apiKey) || "").trim();
+  if (!apiKey) return say($("pStatus"), "Guarda primero la clave de Gemini en Ajustes.", true);
+  const file = $("pAudioFile").files[0];
+  if (!file) return say($("pStatus"), "Elige el m4a o mp3 del stream en el selector de audio.", true);
+
+  let req;
+  try {
+    req = {
+      format: $("pFormat").value,
+      fps: Number($("pFps").value),
+      targetSeconds: parseDuration($("pDuration").value),
+      context: $("pContext").value.trim(),
+      notes: $("pNotes").value.trim(),
+      openWithHook: true,
+    };
+  } catch (e) {
+    return say($("pStatus"), e.message, true);
+  }
+
+  const cancel = { cancelled: false };
+  state.pCancel = cancel;
+  state.pBusy = true;
+  setBusy("p", true);
+  setExportButtons(false);
+  $("pOutput").value = "Procesando…";
+  $("pMarkers").innerHTML = "";
+  startPlanTicker("gemini");
+
+  try {
+    const uploaded = await uploadAudio({
+      apiKey, file, cancel,
+      onProgress: (f, m) => onPlanStep(f, m),
+    });
+    const plan = await analyzeAudio({
+      apiKey,
+      model: (localStorage.getItem(K.model) || DEFAULT_GEMINI).trim(),
+      uploaded, req, cancel,
+      onProgress: (f, m) => onPlanStep(f, m),
+    });
+    const result = audioPlanToResult(plan, req, file.name);
+    state.lastResult = result;
+    state.lastStem = `${stem(file.name)}.${req.format}-${Math.round(req.targetSeconds)}s.audio.plan`;
+    rebuildOutputs();
+    setExportButtons(true);
+    saveToHistory(state.lastStem, state.lastMarkdown, state.lastCutSheet, state.lastEdl, state.lastXml);
+    finishPlan(`Listo: ${result.cuts.length} cortes, gancho primero`);
+  } catch (e) {
+    $("pOutput").value = "";
+    say($("pStatus"), isCancel(e) ? "Cancelado." : `Error: ${e.message || e}`, !isCancel(e));
     stopPlanTicker();
     $("pProgress").value = 0;
   } finally {
@@ -690,8 +751,6 @@ function readStoredTranscript() {
   }
 }
 
-function analysisSettingsSafe() { return analysisSettings(); }
-
 function isCancel(e) {
   return e?.name === "CancelledError" || e instanceof Cancelled;
 }
@@ -710,8 +769,9 @@ function say(el, text, isError = false) {
 function setBusy(prefix, busy) {
   const inputs = prefix === "t"
     ? ["tFile", "tLang"]
-    : ["pProvider", "pFile", "pFormat", "pFps", "pDuration", "pNotes", "pContext", "pOffset", "pVoice"];
+    : ["pProvider", "pFile", "pAudioFile", "pFormat", "pFps", "pDuration", "pNotes", "pContext", "pOffset", "pVoice"];
   $(`${prefix}Run`).disabled = busy;
+  if (prefix === "p") $("pRunAudio").disabled = busy;
   $(`${prefix}Cancel`).disabled = !busy;
   for (const id of inputs) $(id).disabled = busy;
 }
