@@ -1,6 +1,6 @@
 window.__clipscoutReady = true;
 
-import { parseDuration, plan, planToMarkdown, planToCsv, fmtClock, Cancelled } from "./core.js";
+import { parseDuration, plan, planToMarkdown, planToCutSheet, planToEdl, planToFcpXml, fmtClock, Cancelled } from "./core.js";
 import { PROVIDERS } from "./llm.js";
 import { transcribeFile } from "./transcribe.js";
 
@@ -29,7 +29,9 @@ const state = {
   pBusy: false,
   lastResult: null,
   lastMarkdown: "",
-  lastCsv: "",
+  lastCutSheet: "",
+  lastEdl: "",
+  lastXml: "",
   lastStem: "plan",
   pReal: 0,
   pMsg: "",
@@ -241,9 +243,7 @@ $("pRun").onclick = async () => {
   state.pCancel = cancel;
   state.pBusy = true;
   setBusy("p", true);
-  $("pCopy").disabled = true;
-  $("pDownload").disabled = true;
-  $("pCsv").disabled = true;
+  setExportButtons(false);
   $("pOutput").value = "Procesando…";
   startPlanTicker(settings.provider);
 
@@ -255,13 +255,13 @@ $("pRun").onclick = async () => {
     });
     state.lastResult = result;
     state.lastMarkdown = planToMarkdown(result);
-    state.lastCsv = planToCsv(result);
+    state.lastCutSheet = planToCutSheet(result);
+    state.lastEdl = planToEdl(result, stem(transcript.source));
+    state.lastXml = planToFcpXml(result, stem(transcript.source));
     state.lastStem = `${stem(transcript.source)}.${req.format}-${Math.round(req.targetSeconds)}s.${req.fps}fps.${settings.provider}.plan`;
     $("pOutput").value = state.lastMarkdown;
-    $("pCopy").disabled = false;
-    $("pDownload").disabled = false;
-    $("pCsv").disabled = false;
-    saveToHistory(state.lastStem, result, state.lastMarkdown, state.lastCsv);
+    setExportButtons(true);
+    saveToHistory(state.lastStem, state.lastMarkdown, state.lastCutSheet, state.lastEdl, state.lastXml);
     finishPlan(`Listo: ${result.cuts.length} cortes · ${Math.round(result.totalSeconds)} s estimados`);
   } catch (e) {
     $("pOutput").value = "";
@@ -284,6 +284,10 @@ $("pCancel").onclick = () => {
   $("pCancel").disabled = true;
   say($("pStatus"), "Cancelando…");
 };
+
+function setExportButtons(enabled) {
+  for (const id of ["pCopy", "pDownload", "pSheet", "pEdl", "pXml"]) $(id).disabled = !enabled;
+}
 
 // Barra progresiva: avanza con el tiempo dentro de cada tramo y nunca pasa del 99 % hasta terminar.
 function onPlanStep(frac, msg) {
@@ -344,12 +348,19 @@ $("pCopy").onclick = async () => {
 };
 
 $("pDownload").onclick = () => {
-  download(state.lastStem.endsWith(".md") ? state.lastStem : `${state.lastStem}.md`,
-    state.lastMarkdown, "text/markdown;charset=utf-8");
+  download(`${state.lastStem}.md`, state.lastMarkdown, "text/markdown;charset=utf-8");
 };
 
-$("pCsv").onclick = () => {
-  download(`${state.lastStem}.csv`, state.lastCsv, "text/csv;charset=utf-8");
+$("pSheet").onclick = () => {
+  download(`${state.lastStem}.hoja-corte.txt`, state.lastCutSheet, "text/plain;charset=utf-8");
+};
+
+$("pEdl").onclick = () => {
+  download(`${state.lastStem}.edl`, state.lastEdl, "text/plain;charset=utf-8");
+};
+
+$("pXml").onclick = () => {
+  download(`${state.lastStem}.xml`, state.lastXml, "application/xml;charset=utf-8");
 };
 
 // ================= Historial =================
@@ -361,9 +372,9 @@ function readHistory() {
   }
 }
 
-function saveToHistory(name, result, markdown, csv) {
+function saveToHistory(name, markdown, cutSheet, edl, xml) {
   const list = readHistory();
-  list.unshift({ name, date: new Date().toISOString(), markdown, csv });
+  list.unshift({ name, date: new Date().toISOString(), markdown, cutSheet, edl, xml });
   localStorage.setItem(K.history, JSON.stringify(list.slice(0, 20)));
 }
 
@@ -381,26 +392,28 @@ function renderHistory() {
     const info = document.createElement("p");
     info.className = "hint";
     info.textContent = `${new Date(item.date).toLocaleString("es")} · ${item.name}`;
-    const md = document.createElement("button");
-    md.className = "secondary";
-    md.textContent = "Descargar .md";
-    md.onclick = () => download(`${item.name}.md`, item.markdown, "text/markdown;charset=utf-8");
-    const csv = document.createElement("button");
-    csv.className = "secondary";
-    csv.textContent = "CSV";
-    csv.onclick = () => download(`${item.name}.csv`, item.csv, "text/csv;charset=utf-8");
-    const del = document.createElement("button");
-    del.className = "danger";
-    del.textContent = "Borrar";
-    del.onclick = () => {
-      const l = readHistory();
-      l.splice(idx, 1);
-      localStorage.setItem(K.history, JSON.stringify(l));
-      renderHistory();
+
+    const makeBtn = (text, cls, fn) => {
+      const b = document.createElement("button");
+      b.className = cls;
+      b.textContent = text;
+      b.onclick = fn;
+      return b;
     };
     const actions = document.createElement("div");
     actions.className = "actions";
-    actions.append(md, csv, del);
+    actions.append(
+      makeBtn("MD", "secondary", () => download(`${item.name}.md`, item.markdown, "text/markdown;charset=utf-8")),
+      makeBtn("Hoja", "secondary", () => download(`${item.name}.hoja-corte.txt`, item.cutSheet, "text/plain;charset=utf-8")),
+      makeBtn("EDL", "secondary", () => download(`${item.name}.edl`, item.edl, "text/plain;charset=utf-8")),
+      makeBtn("XML", "secondary", () => download(`${item.name}.xml`, item.xml, "application/xml;charset=utf-8")),
+      makeBtn("Borrar", "danger", () => {
+        const l = readHistory();
+        l.splice(idx, 1);
+        localStorage.setItem(K.history, JSON.stringify(l));
+        renderHistory();
+      }),
+    );
     row.append(info, actions);
     box.append(row);
   });
