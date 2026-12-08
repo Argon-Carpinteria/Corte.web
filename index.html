@@ -72,7 +72,7 @@
 
     <div class="card">
       <h2>Modelo de análisis</h2>
-      <label class="field" for="pProvider">Proveedor</label>
+      <label class="field" for="pProvider">Proveedor (solo para análisis de texto)</label>
       <select id="pProvider">
         <option value="gemini">Gemini (recomendado: rápido y gratis)</option>
         <option value="zai">z.ai (GLM-5.4, requiere saldo)</option>
@@ -116,10 +116,13 @@
       <select id="pVoice">
         <option value="">Sin perfil de voz</option>
       </select>
+      <label class="field" for="pAudioFile">Audio del stream (m4a o mp3)</label>
+      <input id="pAudioFile" type="file" accept="audio/*,.m4a,.mp3,.wav">
       <label class="field" for="pNotes">Notas para la IA (opcional)</label>
       <textarea id="pNotes" rows="2" placeholder="Tono, qué priorizar, qué evitar…"></textarea>
       <div class="actions">
-        <button id="pRun" class="primary">Generar hoja de ruta</button>
+        <button id="pRunAudio" class="primary">Analizar audio con Gemini</button>
+        <button id="pRun" class="secondary">Generar hoja de ruta (texto)</button>
         <button id="pCancel" class="danger" disabled>Cancelar</button>
       </div>
       <progress id="pProgress" max="1" value="0"></progress>
@@ -241,10 +244,10 @@
 
   setTimeout(function () {
     if (!window.__clipscoutReady) {
-      showError("La app no terminó de cargar. Revisa app.js, core.js, llm.js y transcribe.js en la raíz del repositorio.");
+      showError("La app no terminó de cargar. Revisa app.js, core.js, llm.js, audio.js y transcribe.js en la raíz del repositorio.");
     }
   }, 4000);
 </script>
-<script type="module" src="./app.js?v=10"></script>
+<script type="module" src="./app.js?v=11"></script>
 </body>
 </html>
