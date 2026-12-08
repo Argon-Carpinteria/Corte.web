@@ -1,5 +1,4 @@
-// Lógica de ClipScout (espejo JavaScript de la versión Python). v7: fotogramas elegidos,
-// verificación de timecodes, análisis en paralelo para Gemini y tiempos en segundos.
+// Lógica de ClipScout (espejo JavaScript de la versión Python). v8: exportación EDL, XML y hoja de corte.
 
 import { generateJson, LLMBadOutput, LLMError, Cancelled } from "./llm.js";
 export { Cancelled, LLMError, LLMBadOutput };
@@ -55,7 +54,6 @@ function describe(kind) {
 }
 
 // ===================== Fotogramas =====================
-// Valores válidos para el selector. nominal = base de timecode (FF va de 0 a nominal-1).
 export const FPS_OPTIONS = [
   { fps: 23.976, nominal: 24, label: "23.976" },
   { fps: 24, nominal: 24, label: "24" },
@@ -72,7 +70,7 @@ export function fpsInfo(fps) {
 }
 
 // ===================== Prompts =====================
-export const PROMPT_VERSION = "v7";
+export const PROMPT_VERSION = "v8";
 
 export const CLIP_LIMITS = {
   short: { min: 3, max: 30 },
@@ -190,7 +188,7 @@ export function fmtClock(t) {
   return h ? `${h}:${mm}:${s}` : `${mm}:${s}`;
 }
 
-// Timecode HH:MM:SS:FF con la base nominal del fps elegido. Si FF se sale de rango, avisa.
+// Timecode HH:MM:SS:FF con la base nominal del fps elegido.
 export function fmtTimecode(t, fps) {
   const info = fpsInfo(fps);
   const frames = Math.round(Math.max(0, t) * info.fps);
@@ -202,22 +200,20 @@ export function fmtTimecode(t, fps) {
   return [h, m, s, ff].map((x) => String(x).padStart(2, "0")).join(":");
 }
 
-// Comprueba si un tiempo es válido en el fps elegido (su FF cabe en la base nominal).
+// Verifica que cada corte cae en un fotograma válido del fps elegido.
+// Redondea al fotograma más cercano y avisa si el redondeo cambia el tiempo más de medio fotograma.
 export function timecodeWarnings(cuts, fps) {
   const info = fpsInfo(fps);
+  const halfFrame = 0.5 / info.fps;
   const bad = [];
   for (const c of cuts) {
-    for (const [label, t] of [["inicio", c.start], ["fin", c.end]]) {
-      const frac = t * info.fps - Math.floor(t * info.fps + 1e-6);
-      if (Math.abs(frac) > 0.5 / info.fps && info.fps !== Math.round(info.fps)) {
-        // nada: los fps NTSC tienen fracciones normales
-      }
+    for (const [name, t] of [["inicio", c.start], ["fin", c.end]]) {
       const frames = Math.round(t * info.fps);
-      if (frames % info.nominal >= info.nominal) bad.push(`corte ${c.order} (${label})`);
+      if (Math.abs(frames / info.fps - t) > halfFrame + 1e-6) bad.push(`corte ${c.order} (${name})`);
     }
   }
   return bad.length
-    ? [`Timecodes fuera de rango para ${info.label} fps en: ${bad.join(", ")}. Revísalos en Resolve.`]
+    ? [`Tiempos que no caen exactamente en un fotograma de ${info.label} fps: ${bad.join(", ")}. Se redondearon al fotograma más cercano.`]
     : [];
 }
 
@@ -465,13 +461,11 @@ function parseDirection(data, chosen) {
   return { order, byId, narrative: String(data.narrative ?? "").slice(0, 600), warnings };
 }
 
-// Analiza tramos; en Gemini se hacen de 2 en 2 (paralelo), en z.ai de uno en uno.
 async function findCandidates(transcript, windows, opts, steps, windowMinutes, limits, context, excluded, progressBase, progressSpan) {
   const segments = transcript.segments;
   const index = new Map(segments.map((s, i) => [s.id, i]));
   const concurrency = opts.settings.provider === "gemini" ? 2 : 1;
   const results = new Array(windows.length);
-  let done = 0;
 
   for (let start = 0; start < windows.length; start += concurrency) {
     if (opts.cancel?.cancelled) throw new Cancelled();
@@ -481,7 +475,6 @@ async function findCandidates(transcript, windows, opts, steps, windowMinutes, l
     const out = await Promise.all(batch.map((w) =>
       mapWindow(w, opts, windowMinutes, limits, context, [...excluded])));
     out.forEach((moments, k) => { results[start + k] = moments; });
-    done += batch.length;
   }
 
   const raw = [];
@@ -647,7 +640,7 @@ export async function plan(transcript, req, opts) {
   }
 
   opts.onProgress?.(steps - 1, steps, "Generando dirección de edición…");
-  const result = await direct(chosen, { ...req, fps: req.fps }, transcript, opts);
+  const result = await direct(chosen, req, transcript, opts);
   result.warnings = [...warnings, ...timecodeWarnings(result.cuts, req.fps), ...result.warnings];
   opts.onProgress?.(steps, steps, "Plan listo");
   return result;
@@ -695,20 +688,79 @@ export function planToMarkdown(p) {
   return L.join("\n");
 }
 
-// CSV de marcadores para Resolve (tiempos en timecode del fps elegido).
-export function planToCsv(p) {
+// Hoja de corte en texto plano: una línea por corte, pensada para tenerla en pantalla dividida.
+export function planToCutSheet(p) {
   const info = fpsInfo(p.fps);
-  const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const rows = [["Corte", "Inicio", "Fin", "Duracion_s", "Transicion", "Nota"].join(",")];
+  const tc = (t) => fmtTimecode(t, info.fps);
+  const lines = [`ClipScout · hoja de corte · ${info.label} fps`, ""];
   for (const c of p.cuts) {
-    rows.push([
-      c.order,
-      esc(fmtTimecode(c.start, info.fps)),
-      esc(fmtTimecode(c.end, info.fps)),
-      ((c.end - c.start) / c.speed).toFixed(2),
-      esc(label("transition", c.transitionIn)),
-      esc(c.summary || c.rhythmNote),
-    ].join(","));
+    lines.push(
+      `${String(c.order).padStart(2, "0")}  ${tc(c.start)} -> ${tc(c.end)}  ${(c.end - c.start).toFixed(1)}s  ${label("transition", c.transitionIn)}`
+    );
+    if (c.summary) lines.push(`    ${c.summary}`);
   }
-  return rows.join("\n");
+  return lines.join("\n");
+}
+
+// EDL CMX 3600: cada corte se coloca en secuencia en la línea de tiempo (sin fuente de media real).
+// Las referencias de clip usan el nombre del archivo de origen (Resolve pedirá relinkear).
+export function planToEdl(p, title = "CLIPSCOUT") {
+  const info = fpsInfo(p.fps);
+  const tc = (t) => fmtTimecode(t, info.fps);
+  const lines = [`TITLE: ${title}`, `FCM: ${info.fps >= 29.9 && info.fps < 30.1 || info.fps === 59.94 || info.fps === 23.976 || info.fps === 29.97 ? "NON-DROP FRAME" : "NON-DROP FRAME"}`, ""];
+  let rec = 0;
+  p.cuts.forEach((c, k) => {
+    const n = String(k + 1).padStart(3, "0");
+    const srcIn = tc(c.start);
+    const srcOut = tc(c.end);
+    const recIn = tc(rec);
+    rec += (c.end - c.start) / c.speed;
+    const recOut = tc(rec);
+    lines.push(`${n}  AX       V     C        ${srcIn} ${srcOut} ${recIn} ${recOut}`);
+    lines.push(`* FROM CLIP NAME: ${p.source || "origen"}`);
+    lines.push("");
+  });
+  return lines.join("\n");
+}
+
+// XML de Final Cut 7 (xmeml) con una secuencia y clips en orden. Resolve intenta importarlo.
+export function planToFcpXml(p, name = "ClipScout") {
+  const info = fpsInfo(p.fps);
+  const timebase = info.nominal;
+  const ntsc = info.fps !== info.nominal ? "TRUE" : "FALSE";
+  const toFrames = (t) => Math.round(t * info.fps);
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  let clips = "";
+  let rec = 0;
+  p.cuts.forEach((c, k) => {
+    const dur = toFrames(c.end - c.start);
+    const start = rec;
+    rec += Math.round(dur / c.speed);
+    clips += `
+      <clipitem id="clip${k + 1}">
+        <name>${esc(p.source || "origen")} ${k + 1}</name>
+        <duration>${toFrames(c.end)}</duration>
+        <rate><timebase>${timebase}</timebase><ntsc>${ntsc}</ntsc></rate>
+        <start>${start}</start>
+        <end>${rec}</end>
+        <in>${toFrames(c.start)}</in>
+        <out>${toFrames(c.end)}</out>
+        <file id="file1"><name>${esc(p.source || "origen")}</name></file>
+      </clipitem>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE xmeml>
+<xmeml version="4">
+  <sequence>
+    <name>${esc(name)}</name>
+    <duration>${rec}</duration>
+    <rate><timebase>${timebase}</timebase><ntsc>${ntsc}</ntsc></rate>
+    <media>
+      <video>
+        <track>${clips}
+        </track>
+      </video>
+    </media>
+  </sequence>
+</xmeml>`;
 }
