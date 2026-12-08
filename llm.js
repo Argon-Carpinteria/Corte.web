@@ -1,4 +1,5 @@
 // Cliente de IA: Gemini (directo) y z.ai (vía proxy en Cloudflare Workers).
+// Timeout por petición y reintentos con espera creciente.
 
 export class LLMError extends Error {}
 export class LLMBadOutput extends LLMError {}
@@ -15,6 +16,7 @@ export const PROVIDERS = {
 const ZAI_PROXY_URL = "https://clipscout-zai.anybodyscary.workers.dev/";
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const RETRYABLE = new Set([429, 500, 502, 503, 504]);
+const REQUEST_TIMEOUT_MS = 180000;
 const lastCall = {};
 
 export function parseJsonText(text) {
@@ -93,6 +95,27 @@ async function errorDetail(resp) {
   }
 }
 
+// Fetch con timeout y cancelación.
+async function fetchWithTimeout(url, init, cancel) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  const poll = setInterval(() => {
+    if (cancel?.cancelled) ctrl.abort();
+  }, 250);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } catch (e) {
+    if (cancel?.cancelled) throw new Cancelled();
+    if (e.name === "AbortError") {
+      throw new LLMError(`La petición tardó más de ${REQUEST_TIMEOUT_MS / 1000} s y se canceló.`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    clearInterval(poll);
+  }
+}
+
 // settings: { provider, apiKey, model, minInterval (s), maxRetries }
 export async function generateJson({ settings, system, prompt, cancel }) {
   const provider = settings.provider in PROVIDERS ? settings.provider : "gemini";
@@ -104,17 +127,25 @@ export async function generateJson({ settings, system, prompt, cancel }) {
   const model = settings.model || PROVIDERS[provider].defaultModel;
   const req = buildRequest(provider, settings.apiKey, model, system, prompt);
   const attempts = settings.maxRetries + 1;
+  const gap = settings.minInterval;
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    const wait = (lastCall[provider] || 0) + settings.minInterval * 1000 - Date.now();
+    const wait = (lastCall[provider] || 0) + gap * 1000 - Date.now();
     if (wait > 0) await sleep(wait, cancel);
     lastCall[provider] = Date.now();
     const backoff = Math.min(90, 8 * 2 ** (attempt - 1)) + Math.random() * 2;
 
     let resp;
     try {
-      resp = await fetch(req.url, { method: "POST", headers: req.headers, body: JSON.stringify(req.body) });
+      resp = await fetchWithTimeout(
+        req.url,
+        { method: "POST", headers: req.headers, body: JSON.stringify(req.body) },
+        cancel
+      );
     } catch (e) {
+      if (e instanceof Cancelled) throw e;
+      if (e instanceof LLMError && attempt < attempts) { await sleep(backoff * 1000, cancel); continue; }
+      if (e instanceof LLMError) throw e;
       if (attempt < attempts) { await sleep(backoff * 1000, cancel); continue; }
       throw new LLMError(`Sin conexión con ${name} (red o bloqueo CORS del navegador): ${e.message}`);
     }
@@ -127,7 +158,9 @@ export async function generateJson({ settings, system, prompt, cancel }) {
     }
 
     if (RETRYABLE.has(resp.status) && attempt < attempts) {
-      await sleep(backoff * 1000, cancel);
+      // Los 503 de Gemini suelen ser de alta demanda: espera más antes de reintentar.
+      const extra = resp.status === 503 ? 30 : 0;
+      await sleep((backoff + extra) * 1000, cancel);
       continue;
     }
     if (resp.status === 429) throw new LLMError(`Límite de ${name} alcanzado. Espera unos minutos.`);
