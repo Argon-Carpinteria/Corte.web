@@ -1,4 +1,5 @@
-// Lógica de ClipScout (espejo JavaScript de la versión Python). v8: exportación EDL, XML y hoja de corte.
+// Lógica de ClipScout (espejo JavaScript de la versión Python). v9: desplazamiento de timecode
+// de la secuencia, hoja de corte y marcadores con timecode absoluto.
 
 import { generateJson, LLMBadOutput, LLMError, Cancelled } from "./llm.js";
 export { Cancelled, LLMError, LLMBadOutput };
@@ -69,8 +70,33 @@ export function fpsInfo(fps) {
   return FPS_OPTIONS.find((o) => o.fps === Number(fps)) || FPS_OPTIONS[4];
 }
 
+// ===================== Timecode =====================
+// Convierte "HH:MM:SS:FF" a número de fotogramas con base nominal.
+export function tcToFrames(tc, nominal) {
+  const p = String(tc || "00:00:00:00").split(/[:;]/).map((x) => parseInt(x, 10) || 0);
+  const [h, m, s, f] = p.length === 4 ? p : [0, 0, 0, 0];
+  return ((h * 60 + m) * 60 + s) * nominal + f;
+}
+
+export function framesToTc(total, nominal) {
+  const ff = total % nominal;
+  const totalS = Math.floor(total / nominal);
+  const h = Math.floor(totalS / 3600);
+  const m = Math.floor((totalS % 3600) / 60);
+  const s = totalS % 60;
+  return [h, m, s, ff].map((x) => String(x).padStart(2, "0")).join(":");
+}
+
+// Timecode HH:MM:SS:FF del tiempo t (segundos desde el inicio del clip de origen),
+// sumando el desplazamiento de inicio de la secuencia (ej.: "01:00:00:00").
+export function fmtTimecode(t, fps, offset = "00:00:00:00") {
+  const info = fpsInfo(fps);
+  const frames = Math.round(Math.max(0, t) * info.fps);
+  return framesToTc(tcToFrames(offset, info.nominal) + frames, info.nominal);
+}
+
 // ===================== Prompts =====================
-export const PROMPT_VERSION = "v8";
+export const PROMPT_VERSION = "v9";
 
 export const CLIP_LIMITS = {
   short: { min: 3, max: 30 },
@@ -188,20 +214,7 @@ export function fmtClock(t) {
   return h ? `${h}:${mm}:${s}` : `${mm}:${s}`;
 }
 
-// Timecode HH:MM:SS:FF con la base nominal del fps elegido.
-export function fmtTimecode(t, fps) {
-  const info = fpsInfo(fps);
-  const frames = Math.round(Math.max(0, t) * info.fps);
-  const ff = frames % info.nominal;
-  const totalS = Math.floor(frames / info.nominal);
-  const h = Math.floor(totalS / 3600);
-  const m = Math.floor((totalS % 3600) / 60);
-  const s = totalS % 60;
-  return [h, m, s, ff].map((x) => String(x).padStart(2, "0")).join(":");
-}
-
 // Verifica que cada corte cae en un fotograma válido del fps elegido.
-// Redondea al fotograma más cercano y avisa si el redondeo cambia el tiempo más de medio fotograma.
 export function timecodeWarnings(cuts, fps) {
   const info = fpsInfo(fps);
   const halfFrame = 0.5 / info.fps;
@@ -647,15 +660,16 @@ export async function plan(transcript, req, opts) {
 }
 
 // ===================== Exportación =====================
-export function planToMarkdown(p) {
+export function planToMarkdown(p, offset = "00:00:00:00") {
   const fmt = p.format === "short" ? "Short / Reel (vertical)" : "Video largo (YouTube)";
   const info = fpsInfo(p.fps);
-  const tc = (t) => fmtTimecode(t, info.fps);
+  const tc = (t) => fmtTimecode(t, info.fps, offset);
   const L = [
     "# Hoja de ruta de edición",
     "",
     `- **Formato:** ${fmt}`,
     `- **Fotogramas:** ${info.label} fps (base ${info.nominal})`,
+    `- **Timecode de inicio de secuencia:** ${offset}`,
     `- **Duración objetivo:** ${fmtClock(p.targetSeconds)}`,
     `- **Duración estimada:** ${fmtClock(p.totalSeconds)} (${p.cuts.length} cortes)`,
     `- **Material:** ${p.source}`,
@@ -688,11 +702,11 @@ export function planToMarkdown(p) {
   return L.join("\n");
 }
 
-// Hoja de corte en texto plano: una línea por corte, pensada para tenerla en pantalla dividida.
-export function planToCutSheet(p) {
+// Hoja de corte en texto plano con timecode absoluto de la secuencia.
+export function planToCutSheet(p, offset = "00:00:00:00") {
   const info = fpsInfo(p.fps);
-  const tc = (t) => fmtTimecode(t, info.fps);
-  const lines = [`ClipScout · hoja de corte · ${info.label} fps`, ""];
+  const tc = (t) => fmtTimecode(t, info.fps, offset);
+  const lines = [`ClipScout · hoja de corte · ${info.label} fps · inicio ${offset}`, ""];
   for (const c of p.cuts) {
     lines.push(
       `${String(c.order).padStart(2, "0")}  ${tc(c.start)} -> ${tc(c.end)}  ${(c.end - c.start).toFixed(1)}s  ${label("transition", c.transitionIn)}`
@@ -702,20 +716,29 @@ export function planToCutSheet(p) {
   return lines.join("\n");
 }
 
-// EDL CMX 3600: cada corte se coloca en secuencia en la línea de tiempo (sin fuente de media real).
-// Las referencias de clip usan el nombre del archivo de origen (Resolve pedirá relinkear).
-export function planToEdl(p, title = "CLIPSCOUT") {
+// Marcadores para Resolve: timecode absoluto de entrada por corte, con nombre.
+export function planToMarkers(p, offset = "00:00:00:00") {
   const info = fpsInfo(p.fps);
-  const tc = (t) => fmtTimecode(t, info.fps);
-  const lines = [`TITLE: ${title}`, `FCM: ${info.fps >= 29.9 && info.fps < 30.1 || info.fps === 59.94 || info.fps === 23.976 || info.fps === 29.97 ? "NON-DROP FRAME" : "NON-DROP FRAME"}`, ""];
+  return p.cuts.map((c) => ({
+    tc: fmtTimecode(c.start, info.fps, offset),
+    name: `${String(c.order).padStart(2, "0")} ${label("transition", c.transitionIn)}`,
+    note: c.summary || c.rhythmNote || "",
+  }));
+}
+
+// EDL CMX 3600 (se mantiene por si alguna versión de Resolve lo acepta).
+export function planToEdl(p, title = "CLIPSCOUT", offset = "00:00:00:00") {
+  const info = fpsInfo(p.fps);
+  const tc = (t) => fmtTimecode(t, info.fps, offset);
+  const lines = [`TITLE: ${title}`, "FCM: NON-DROP FRAME", ""];
   let rec = 0;
   p.cuts.forEach((c, k) => {
     const n = String(k + 1).padStart(3, "0");
     const srcIn = tc(c.start);
     const srcOut = tc(c.end);
-    const recIn = tc(rec);
+    const recIn = fmtTimecode(rec, info.fps, offset);
     rec += (c.end - c.start) / c.speed;
-    const recOut = tc(rec);
+    const recOut = fmtTimecode(rec, info.fps, offset);
     lines.push(`${n}  AX       V     C        ${srcIn} ${srcOut} ${recIn} ${recOut}`);
     lines.push(`* FROM CLIP NAME: ${p.source || "origen"}`);
     lines.push("");
@@ -723,7 +746,7 @@ export function planToEdl(p, title = "CLIPSCOUT") {
   return lines.join("\n");
 }
 
-// XML de Final Cut 7 (xmeml) con una secuencia y clips en orden. Resolve intenta importarlo.
+// XML de Final Cut 7 (xmeml), se mantiene por compatibilidad.
 export function planToFcpXml(p, name = "ClipScout") {
   const info = fpsInfo(p.fps);
   const timebase = info.nominal;
