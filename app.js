@@ -1,6 +1,6 @@
 window.__clipscoutReady = true;
 
-import { parseDuration, plan, planToMarkdown, planToCutSheet, planToEdl, planToFcpXml, fmtClock, Cancelled } from "./core.js";
+import { parseDuration, plan, planToMarkdown, planToCutSheet, planToEdl, planToFcpXml, planToMarkers, fmtClock, Cancelled } from "./core.js";
 import { PROVIDERS } from "./llm.js";
 import { transcribeFile } from "./transcribe.js";
 
@@ -14,10 +14,12 @@ const K = {
   transcript: "clipscout.transcript",
   context: "clipscout.context",
   fps: "clipscout.fps",
+  tcOffset: "clipscout.tcOffset",
   history: "clipscout.history",
 };
 const DEFAULT_GEMINI = "gemini-2.5-flash";
 const DEFAULT_ZAI = "glm-5.4";
+const DEFAULT_OFFSET = "01:00:00:00";
 const EST_SECONDS_PER_STEP = { gemini: 40, zai: 120 };
 
 const state = {
@@ -166,6 +168,12 @@ $("pFps").addEventListener("change", () => {
   localStorage.setItem(K.fps, $("pFps").value);
 });
 
+$("pOffset").value = localStorage.getItem(K.tcOffset) || DEFAULT_OFFSET;
+$("pOffset").addEventListener("change", () => {
+  localStorage.setItem(K.tcOffset, currentOffset());
+  rebuildOutputs();
+});
+
 $("pProvider").value = localStorage.getItem(K.provider) || "gemini";
 $("pProvider").addEventListener("change", () => {
   localStorage.setItem(K.provider, $("pProvider").value);
@@ -245,6 +253,7 @@ $("pRun").onclick = async () => {
   setBusy("p", true);
   setExportButtons(false);
   $("pOutput").value = "Procesando…";
+  $("pMarkers").innerHTML = "";
   startPlanTicker(settings.provider);
 
   try {
@@ -254,12 +263,8 @@ $("pRun").onclick = async () => {
       onProgress: (done, total, msg) => onPlanStep(total ? done / total : 0, msg),
     });
     state.lastResult = result;
-    state.lastMarkdown = planToMarkdown(result);
-    state.lastCutSheet = planToCutSheet(result);
-    state.lastEdl = planToEdl(result, stem(transcript.source));
-    state.lastXml = planToFcpXml(result, stem(transcript.source));
     state.lastStem = `${stem(transcript.source)}.${req.format}-${Math.round(req.targetSeconds)}s.${req.fps}fps.${settings.provider}.plan`;
-    $("pOutput").value = state.lastMarkdown;
+    rebuildOutputs();
     setExportButtons(true);
     saveToHistory(state.lastStem, state.lastMarkdown, state.lastCutSheet, state.lastEdl, state.lastXml);
     finishPlan(`Listo: ${result.cuts.length} cortes · ${Math.round(result.totalSeconds)} s estimados`);
@@ -287,6 +292,55 @@ $("pCancel").onclick = () => {
 
 function setExportButtons(enabled) {
   for (const id of ["pCopy", "pDownload", "pSheet", "pEdl", "pXml"]) $(id).disabled = !enabled;
+}
+
+// Regenera hoja, EDL, XML y marcadores según el timecode de inicio actual.
+function rebuildOutputs() {
+  if (!state.lastResult) return;
+  const off = currentOffset();
+  const r = state.lastResult;
+  const stemName = stem(r.source);
+  state.lastMarkdown = planToMarkdown(r, off);
+  state.lastCutSheet = planToCutSheet(r, off);
+  state.lastEdl = planToEdl(r, stemName, off);
+  state.lastXml = planToFcpXml(r, stemName);
+  $("pOutput").value = state.lastMarkdown;
+  renderMarkers(off);
+}
+
+function currentOffset() {
+  const v = ($("pOffset").value || "").trim();
+  return /^\d{1,2}:\d{2}:\d{2}[:;]\d{2}$/.test(v) ? v : DEFAULT_OFFSET;
+}
+
+function renderMarkers(off) {
+  const box = $("pMarkers");
+  box.innerHTML = "";
+  if (!state.lastResult) return;
+  const markers = planToMarkers(state.lastResult, off);
+  markers.forEach((m, idx) => {
+    const row = document.createElement("div");
+    row.className = "history-row";
+    const info = document.createElement("p");
+    info.className = "hint";
+    info.textContent = `${idx + 1}. ${m.tc} · ${m.name}`;
+    const btn = document.createElement("button");
+    btn.className = "secondary";
+    btn.textContent = "Copiar timecode";
+    btn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(m.tc);
+        say($("pStatus"), `Copiado ${m.tc}. Pégalo en el cabezal de Resolve.`);
+      } catch {
+        say($("pStatus"), `Timecode: ${m.tc}`);
+      }
+    };
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    actions.append(btn);
+    row.append(info, actions);
+    box.append(row);
+  });
 }
 
 // Barra progresiva: avanza con el tiempo dentro de cada tramo y nunca pasa del 99 % hasta terminar.
@@ -466,7 +520,7 @@ function say(el, text, isError = false) {
 function setBusy(prefix, busy) {
   const inputs = prefix === "t"
     ? ["tFile", "tLang"]
-    : ["pProvider", "pFile", "pFormat", "pFps", "pDuration", "pNotes", "pContext"];
+    : ["pProvider", "pFile", "pFormat", "pFps", "pDuration", "pNotes", "pContext", "pOffset"];
   $(`${prefix}Run`).disabled = busy;
   $(`${prefix}Cancel`).disabled = !busy;
   for (const id of inputs) $(id).disabled = busy;
