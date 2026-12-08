@@ -18,6 +18,7 @@
   <nav class="tabs" role="tablist">
     <button class="tab is-active" data-tab="transcribe" role="tab">Transcribir</button>
     <button class="tab" data-tab="plan" role="tab">Planificar</button>
+    <button class="tab" data-tab="voices" role="tab">Voces</button>
     <button class="tab" data-tab="history" role="tab">Historial</button>
     <button class="tab" data-tab="settings" role="tab">Ajustes</button>
   </nav>
@@ -111,6 +112,10 @@
         <option value="60">60</option>
       </select>
       <p class="hint">Elige los fps de tu proyecto en Resolve. Los timecodes se calculan con este valor.</p>
+      <label class="field" for="pVoice">Perfil de voz del cliente</label>
+      <select id="pVoice">
+        <option value="">Sin perfil de voz</option>
+      </select>
       <label class="field" for="pNotes">Notas para la IA (opcional)</label>
       <textarea id="pNotes" rows="2" placeholder="Tono, qué priorizar, qué evitar…"></textarea>
       <div class="actions">
@@ -137,6 +142,31 @@
       <h2>Marcadores</h2>
       <div id="pMarkers"></div>
     </div>
+  </section>
+
+  <section id="tab-voices" class="panel">
+    <div class="card">
+      <h2>Perfiles de voz</h2>
+      <p class="hint">Un perfil por cliente con la receta de ecualizador y compresor para Fairlight. Las recetas propuestas por la IA se marcan como "sin escuchar": verifícalas en 30 segundos de audio real.</p>
+      <div id="voiceList"></div>
+      <div class="actions">
+        <button id="voiceNew" class="primary">Nuevo perfil</button>
+      </div>
+    </div>
+
+    <div id="voiceEditor" class="card" hidden>
+      <h2>Editar perfil</h2>
+      <label class="field" for="voiceClient">Nombre del cliente o canal</label>
+      <input id="voiceClient" type="text" placeholder="Ej.: Canal de Cristian">
+      <label class="field" for="voiceContext">Contexto habitual (opcional)</label>
+      <textarea id="voiceContext" rows="2" placeholder="Ej.: stream de charla con energía alta, mucho grito en partidas."></textarea>
+      <div id="voiceFields" class="grid2"></div>
+      <div class="actions">
+        <button id="voiceSave" class="primary">Guardar perfil</button>
+        <button id="voiceCancelEdit" class="secondary">Cancelar</button>
+      </div>
+    </div>
+    <p id="voiceStatus" class="status" role="status"></p>
   </section>
 
   <section id="tab-history" class="panel">
@@ -215,6 +245,6 @@
     }
   }, 4000);
 </script>
-<script type="module" src="./app.js?v=9"></script>
+<script type="module" src="./app.js?v=10"></script>
 </body>
 </html>
