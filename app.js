@@ -1,6 +1,9 @@
 window.__clipscoutReady = true;
 
-import { parseDuration, plan, planToMarkdown, planToCutSheet, planToEdl, planToFcpXml, planToMarkers, fmtClock, Cancelled } from "./core.js";
+import {
+  parseDuration, plan, planToMarkdown, planToCutSheet, planToEdl, planToFcpXml, planToMarkers,
+  fmtClock, Cancelled, proposeVoiceRecipe, defaultVoiceRecipe, sanitizeRecipe, voiceInstructions, VOICE_RANGES,
+} from "./core.js";
 import { PROVIDERS } from "./llm.js";
 import { transcribeFile } from "./transcribe.js";
 
@@ -16,6 +19,7 @@ const K = {
   fps: "clipscout.fps",
   tcOffset: "clipscout.tcOffset",
   history: "clipscout.history",
+  voices: "clipscout.voices",
 };
 const DEFAULT_GEMINI = "gemini-2.5-flash";
 const DEFAULT_ZAI = "glm-5.4";
@@ -41,6 +45,9 @@ const state = {
   pStepStart: 0,
   pEstStep: 40,
   pSteps: 3,
+  vCancel: null,
+  vBusy: false,
+  vEditingId: null,
 };
 
 // ================= Pestañas =================
@@ -51,8 +58,9 @@ document.querySelectorAll(".tab").forEach((btn) =>
 function showTab(name) {
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("is-active", b.dataset.tab === name));
   document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("is-active", p.id === `tab-${name}`));
-  if (name === "plan") refreshPlanSource();
+  if (name === "plan") { refreshPlanSource(); refreshVoiceSelect(); }
   if (name === "history") renderHistory();
+  if (name === "voices") renderVoices();
 }
 
 // ================= Ajustes =================
@@ -294,13 +302,13 @@ function setExportButtons(enabled) {
   for (const id of ["pCopy", "pDownload", "pSheet", "pEdl", "pXml"]) $(id).disabled = !enabled;
 }
 
-// Regenera hoja, EDL, XML y marcadores según el timecode de inicio actual.
+// Regenera hoja, EDL, XML, marcadores y bloque de voz según el timecode y el perfil elegidos.
 function rebuildOutputs() {
   if (!state.lastResult) return;
   const off = currentOffset();
   const r = state.lastResult;
   const stemName = stem(r.source);
-  state.lastMarkdown = planToMarkdown(r, off);
+  state.lastMarkdown = planToMarkdown(r, off) + voiceBlockForCurrent();
   state.lastCutSheet = planToCutSheet(r, off);
   state.lastEdl = planToEdl(r, stemName, off);
   state.lastXml = planToFcpXml(r, stemName);
@@ -417,6 +425,186 @@ $("pXml").onclick = () => {
   download(`${state.lastStem}.xml`, state.lastXml, "application/xml;charset=utf-8");
 };
 
+// ================= Voces (perfiles por cliente) =================
+function readVoices() {
+  try {
+    return JSON.parse(localStorage.getItem(K.voices) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+function writeVoices(list) {
+  localStorage.setItem(K.voices, JSON.stringify(list));
+}
+
+function newId() {
+  return `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+const RECIPE_FIELDS = [
+  ["highpass", "Paso alto (Hz)"], ["mudFreq", "Barro: frecuencia (Hz)"], ["mudGain", "Barro: ganancia (dB)"], ["mudQ", "Barro: Q"],
+  ["harshFreq", "Dureza: frecuencia (Hz)"], ["harshGain", "Dureza: ganancia (dB)"], ["harshQ", "Dureza: Q"],
+  ["presenceFreq", "Presencia: frecuencia (Hz)"], ["presenceGain", "Presencia: ganancia (dB)"], ["presenceQ", "Presencia: Q"],
+  ["airFreq", "Aire: frecuencia (Hz)"], ["airGain", "Aire: ganancia (dB)"], ["lowpass", "Paso bajo (Hz)"],
+  ["threshold", "Compresor: umbral (dB)"], ["ratio", "Compresor: proporción (x:1)"], ["attack", "Compresor: ataque (ms)"],
+  ["release", "Compresor: relajación (ms)"], ["makeup", "Compresor: ganancia de salida (dB)"],
+];
+
+function renderVoices() {
+  const list = readVoices();
+  const box = $("voiceList");
+  box.innerHTML = "";
+  if (!list.length) box.textContent = "Todavía no hay perfiles. Crea uno con el botón de abajo.";
+  list.forEach((v) => {
+    const row = document.createElement("div");
+    row.className = "history-row";
+    const info = document.createElement("p");
+    info.className = "hint";
+    info.textContent = `${v.client}${v.recipe ? "" : " · sin receta"}${v.updated ? " · " + new Date(v.updated).toLocaleDateString("es") : ""}`;
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const mk = (text, cls, fn) => { const b = document.createElement("button"); b.className = cls; b.textContent = text; b.onclick = fn; return b; };
+    actions.append(
+      mk("Editar", "secondary", () => openVoiceEditor(v)),
+      mk("Proponer receta con IA", "secondary", () => proposeForVoice(v.id)),
+      mk("Borrar", "danger", () => {
+        writeVoices(readVoices().filter((x) => x.id !== v.id));
+        renderVoices();
+        refreshVoiceSelect();
+      }),
+    );
+    row.append(info, actions);
+    box.append(row);
+  });
+}
+
+function openVoiceEditor(voice) {
+  state.vEditingId = voice ? voice.id : null;
+  $("voiceClient").value = voice ? voice.client : "";
+  $("voiceContext").value = voice ? (voice.context || "") : "";
+  const recipe = voice?.recipe || defaultVoiceRecipe();
+  const grid = $("voiceFields");
+  grid.innerHTML = "";
+  for (const [key, label] of RECIPE_FIELDS) {
+    const wrap = document.createElement("div");
+    const lab = document.createElement("label");
+    lab.className = "field";
+    lab.textContent = label;
+    lab.setAttribute("for", `vf_${key}`);
+    const inp = document.createElement("input");
+    inp.type = "number";
+    inp.step = "any";
+    inp.id = `vf_${key}`;
+    inp.value = recipe[key];
+    inp.min = VOICE_RANGES[key].min;
+    inp.max = VOICE_RANGES[key].max;
+    wrap.append(lab, inp);
+    grid.append(wrap);
+  }
+  $("voiceEditor").hidden = false;
+  say($("voiceStatus"), "");
+}
+
+function readRecipeFromForm() {
+  const raw = {};
+  for (const [key] of RECIPE_FIELDS) raw[key] = $(`vf_${key}`).value;
+  return sanitizeRecipe(raw);
+}
+
+$("voiceNew").onclick = () => openVoiceEditor(null);
+$("voiceCancelEdit").onclick = () => { $("voiceEditor").hidden = true; };
+
+$("voiceSave").onclick = () => {
+  const client = $("voiceClient").value.trim();
+  if (!client) return say($("voiceStatus"), "Escribe el nombre del cliente o del canal.", true);
+  const list = readVoices();
+  const recipe = readRecipeFromForm();
+  const context = $("voiceContext").value.trim();
+  const now = new Date().toISOString();
+  if (state.vEditingId) {
+    const v = list.find((x) => x.id === state.vEditingId);
+    if (v) Object.assign(v, { client, context, recipe, updated: now });
+  } else {
+    list.push({ id: newId(), client, context, recipe, updated: now });
+  }
+  writeVoices(list);
+  $("voiceEditor").hidden = true;
+  renderVoices();
+  refreshVoiceSelect();
+  say($("voiceStatus"), "Perfil guardado.");
+};
+
+async function proposeForVoice(id) {
+  if (state.vBusy) return;
+  const voice = readVoices().find((x) => x.id === id);
+  if (!voice) return;
+  const settings = analysisSettings();
+  if (settings.provider === "gemini" && !settings.apiKey) {
+    return say($("voiceStatus"), "Guarda primero la clave de Gemini en Ajustes.", true);
+  }
+  const transcript = currentTranscript();
+  if (!transcript) return say($("voiceStatus"), "Necesitas una transcripción para proponer la receta.", true);
+
+  const cancel = { cancelled: false };
+  state.vCancel = cancel;
+  state.vBusy = true;
+  say($("voiceStatus"), "Pidiendo receta a la IA…");
+  try {
+    const sample = transcript.segments.slice(0, 120).map((s) => s.text).join(" ");
+    const { recipe, rationale } = await proposeVoiceRecipe({
+      contextText: voice.context || $("pContext").value.trim(),
+      sampleText: sample,
+      opts: { settings, cancel },
+    });
+    const list = readVoices();
+    const v = list.find((x) => x.id === id);
+    if (v) {
+      v.recipe = recipe;
+      v.updated = new Date().toISOString();
+      v.rationale = rationale;
+    }
+    writeVoices(list);
+    renderVoices();
+    say($("voiceStatus"), `Receta propuesta para ${voice.client} (sin escuchar). ${rationale}`);
+  } catch (e) {
+    say($("voiceStatus"), isCancel(e) ? "Cancelado." : `Error: ${e.message || e}`, true);
+  } finally {
+    state.vBusy = false;
+  }
+}
+
+function refreshVoiceSelect() {
+  const sel = $("pVoice");
+  if (!sel) return;
+  const current = localStorage.getItem("clipscout.voiceSel") || "";
+  sel.innerHTML = "";
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "Sin perfil de voz";
+  sel.append(none);
+  for (const v of readVoices()) {
+    const o = document.createElement("option");
+    o.value = v.id;
+    o.textContent = v.client;
+    sel.append(o);
+  }
+  sel.value = current;
+}
+
+$("pVoice").addEventListener("change", () => {
+  localStorage.setItem("clipscout.voiceSel", $("pVoice").value);
+  rebuildOutputs();
+});
+
+function voiceBlockForCurrent() {
+  const id = $("pVoice") ? $("pVoice").value : "";
+  if (!id) return "";
+  const v = readVoices().find((x) => x.id === id);
+  if (!v) return "";
+  return "\n\n" + voiceInstructions(v.recipe || defaultVoiceRecipe(), v.client);
+}
+
 // ================= Historial =================
 function readHistory() {
   try {
@@ -502,6 +690,8 @@ function readStoredTranscript() {
   }
 }
 
+function analysisSettingsSafe() { return analysisSettings(); }
+
 function isCancel(e) {
   return e?.name === "CancelledError" || e instanceof Cancelled;
 }
@@ -520,7 +710,7 @@ function say(el, text, isError = false) {
 function setBusy(prefix, busy) {
   const inputs = prefix === "t"
     ? ["tFile", "tLang"]
-    : ["pProvider", "pFile", "pFormat", "pFps", "pDuration", "pNotes", "pContext", "pOffset"];
+    : ["pProvider", "pFile", "pFormat", "pFps", "pDuration", "pNotes", "pContext", "pOffset", "pVoice"];
   $(`${prefix}Run`).disabled = busy;
   $(`${prefix}Cancel`).disabled = !busy;
   for (const id of inputs) $(id).disabled = busy;
@@ -545,3 +735,4 @@ function download(filename, text, type) {
 }
 
 refreshPlanSource();
+refreshVoiceSelect();
