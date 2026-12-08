@@ -1,6 +1,6 @@
 window.__clipscoutReady = true;
 
-import { parseDuration, plan, planToMarkdown, fmtClock, Cancelled } from "./core.js";
+import { parseDuration, plan, planToMarkdown, planToCsv, fmtClock, Cancelled } from "./core.js";
 import { PROVIDERS } from "./llm.js";
 import { transcribeFile } from "./transcribe.js";
 
@@ -13,9 +13,12 @@ const K = {
   provider: "clipscout.provider",
   transcript: "clipscout.transcript",
   context: "clipscout.context",
+  fps: "clipscout.fps",
+  history: "clipscout.history",
 };
 const DEFAULT_GEMINI = "gemini-2.5-flash";
 const DEFAULT_ZAI = "glm-5.4";
+const EST_SECONDS_PER_STEP = { gemini: 40, zai: 120 };
 
 const state = {
   tFile: null,
@@ -24,12 +27,16 @@ const state = {
   pFileTranscript: null,
   pCancel: null,
   pBusy: false,
+  lastResult: null,
   lastMarkdown: "",
+  lastCsv: "",
   lastStem: "plan",
-  pFrac: 0,
+  pReal: 0,
   pMsg: "",
   pTick: null,
-  pWaitSince: 0,
+  pStepStart: 0,
+  pEstStep: 40,
+  pSteps: 3,
 };
 
 // ================= Pestañas =================
@@ -41,6 +48,7 @@ function showTab(name) {
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("is-active", b.dataset.tab === name));
   document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("is-active", p.id === `tab-${name}`));
   if (name === "plan") refreshPlanSource();
+  if (name === "history") renderHistory();
 }
 
 // ================= Ajustes =================
@@ -151,6 +159,11 @@ $("pContext").addEventListener("input", () => {
   localStorage.setItem(K.context, $("pContext").value);
 });
 
+$("pFps").value = localStorage.getItem(K.fps) || "30";
+$("pFps").addEventListener("change", () => {
+  localStorage.setItem(K.fps, $("pFps").value);
+});
+
 $("pProvider").value = localStorage.getItem(K.provider) || "gemini";
 $("pProvider").addEventListener("change", () => {
   localStorage.setItem(K.provider, $("pProvider").value);
@@ -214,6 +227,7 @@ $("pRun").onclick = async () => {
     if (!transcript) throw new Error("No hay transcripción. Genera una en la pestaña Transcribir o elige un archivo.");
     req = {
       format: $("pFormat").value,
+      fps: Number($("pFps").value),
       targetSeconds: parseDuration($("pDuration").value),
       tolerance: 0.1,
       notes: $("pNotes").value.trim(),
@@ -229,21 +243,26 @@ $("pRun").onclick = async () => {
   setBusy("p", true);
   $("pCopy").disabled = true;
   $("pDownload").disabled = true;
+  $("pCsv").disabled = true;
   $("pOutput").value = "Procesando…";
-  startPlanTicker();
+  startPlanTicker(settings.provider);
 
   try {
     const result = await plan(transcript, req, {
       settings,
       cancel,
-      onProgress: (done, total, msg) => setPlanProgress(total ? done / total : 0, msg),
+      onProgress: (done, total, msg) => onPlanStep(total ? done / total : 0, msg),
     });
+    state.lastResult = result;
     state.lastMarkdown = planToMarkdown(result);
-    state.lastStem = `${stem(transcript.source)}.${req.format}-${Math.round(req.targetSeconds)}s.${settings.provider}.plan`;
+    state.lastCsv = planToCsv(result);
+    state.lastStem = `${stem(transcript.source)}.${req.format}-${Math.round(req.targetSeconds)}s.${req.fps}fps.${settings.provider}.plan`;
     $("pOutput").value = state.lastMarkdown;
     $("pCopy").disabled = false;
     $("pDownload").disabled = false;
-    setPlanProgress(1, `Listo: ${result.cuts.length} cortes · ${Math.round(result.totalSeconds)} s estimados`);
+    $("pCsv").disabled = false;
+    saveToHistory(state.lastStem, result, state.lastMarkdown, state.lastCsv);
+    finishPlan(`Listo: ${result.cuts.length} cortes · ${Math.round(result.totalSeconds)} s estimados`);
   } catch (e) {
     $("pOutput").value = "";
     if (isCancel(e)) {
@@ -251,6 +270,8 @@ $("pRun").onclick = async () => {
     } else {
       say($("pStatus"), `Error: ${e.message || e}`, true);
     }
+    stopPlanTicker();
+    $("pProgress").value = 0;
   } finally {
     stopPlanTicker();
     state.pBusy = false;
@@ -264,28 +285,46 @@ $("pCancel").onclick = () => {
   say($("pStatus"), "Cancelando…");
 };
 
-function setPlanProgress(frac, msg) {
-  state.pFrac = Math.max(0, Math.min(1, frac));
+// Barra progresiva: avanza con el tiempo dentro de cada tramo y nunca pasa del 99 % hasta terminar.
+function onPlanStep(frac, msg) {
+  state.pReal = Math.max(0, Math.min(1, frac));
   state.pMsg = msg;
-  state.pWaitSince = Date.now();
+  state.pStepStart = Date.now();
   renderPlanProgress();
+}
+
+function displayFraction() {
+  if (state.pReal >= 1) return 1;
+  const perStep = 1 / Math.max(1, state.pSteps);
+  const elapsed = (Date.now() - state.pStepStart) / 1000;
+  const within = 0.95 * (1 - Math.exp(-elapsed / state.pEstStep));
+  return Math.min(state.pReal + perStep * within, 0.99);
 }
 
 function renderPlanProgress() {
-  $("pProgress").value = state.pFrac;
-  const pct = Math.round(state.pFrac * 100);
-  const secs = Math.floor((Date.now() - state.pWaitSince) / 1000);
-  const waiting = state.pBusy && state.pFrac < 1 ? `  · esperando respuesta de la IA (${secs} s)` : "";
+  const frac = displayFraction();
+  $("pProgress").value = frac;
+  const pct = (frac * 100).toFixed(1);
+  const secs = Math.floor((Date.now() - state.pStepStart) / 1000);
+  const waiting = state.pBusy && state.pReal < 1 ? `  · tramo activo: ${secs} s` : "";
   say($("pStatus"), `${pct} %  ${state.pMsg}${waiting}`);
 }
 
-function startPlanTicker() {
+function startPlanTicker(provider) {
   stopPlanTicker();
-  state.pFrac = 0;
+  state.pReal = 0;
   state.pMsg = "Preparando…";
-  state.pWaitSince = Date.now();
-  state.pTick = setInterval(renderPlanProgress, 1000);
+  state.pStepStart = Date.now();
+  state.pEstStep = EST_SECONDS_PER_STEP[provider] || 40;
+  state.pSteps = 3;
+  state.pTick = setInterval(renderPlanProgress, 500);
   renderPlanProgress();
+}
+
+function finishPlan(msg) {
+  stopPlanTicker();
+  $("pProgress").value = 1;
+  say($("pStatus"), `100 %  ${msg}`);
 }
 
 function stopPlanTicker() {
@@ -309,6 +348,70 @@ $("pDownload").onclick = () => {
     state.lastMarkdown, "text/markdown;charset=utf-8");
 };
 
+$("pCsv").onclick = () => {
+  download(`${state.lastStem}.csv`, state.lastCsv, "text/csv;charset=utf-8");
+};
+
+// ================= Historial =================
+function readHistory() {
+  try {
+    return JSON.parse(localStorage.getItem(K.history) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+function saveToHistory(name, result, markdown, csv) {
+  const list = readHistory();
+  list.unshift({ name, date: new Date().toISOString(), markdown, csv });
+  localStorage.setItem(K.history, JSON.stringify(list.slice(0, 20)));
+}
+
+function renderHistory() {
+  const box = $("historyList");
+  box.innerHTML = "";
+  const list = readHistory();
+  if (!list.length) {
+    box.textContent = "Todavía no hay planes guardados.";
+    return;
+  }
+  list.forEach((item, idx) => {
+    const row = document.createElement("div");
+    row.className = "history-row";
+    const info = document.createElement("p");
+    info.className = "hint";
+    info.textContent = `${new Date(item.date).toLocaleString("es")} · ${item.name}`;
+    const md = document.createElement("button");
+    md.className = "secondary";
+    md.textContent = "Descargar .md";
+    md.onclick = () => download(`${item.name}.md`, item.markdown, "text/markdown;charset=utf-8");
+    const csv = document.createElement("button");
+    csv.className = "secondary";
+    csv.textContent = "CSV";
+    csv.onclick = () => download(`${item.name}.csv`, item.csv, "text/csv;charset=utf-8");
+    const del = document.createElement("button");
+    del.className = "danger";
+    del.textContent = "Borrar";
+    del.onclick = () => {
+      const l = readHistory();
+      l.splice(idx, 1);
+      localStorage.setItem(K.history, JSON.stringify(l));
+      renderHistory();
+    };
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    actions.append(md, csv, del);
+    row.append(info, actions);
+    box.append(row);
+  });
+}
+
+$("clearHistory").onclick = () => {
+  localStorage.removeItem(K.history);
+  renderHistory();
+};
+
+// ================= Helpers =================
 function currentTranscript() {
   return state.pFileTranscript || readStoredTranscript();
 }
@@ -324,7 +427,6 @@ function refreshPlanSource() {
     `${t.source} · ${t.segments.length} segmentos · ${fmtClock(t.duration)} (${origin})`;
 }
 
-// ================= Helpers =================
 function readStoredTranscript() {
   try {
     return JSON.parse(localStorage.getItem(K.transcript) || "null");
@@ -351,7 +453,7 @@ function say(el, text, isError = false) {
 function setBusy(prefix, busy) {
   const inputs = prefix === "t"
     ? ["tFile", "tLang"]
-    : ["pProvider", "pFile", "pFormat", "pDuration", "pNotes", "pContext"];
+    : ["pProvider", "pFile", "pFormat", "pFps", "pDuration", "pNotes", "pContext"];
   $(`${prefix}Run`).disabled = busy;
   $(`${prefix}Cancel`).disabled = !busy;
   for (const id of inputs) $(id).disabled = busy;
