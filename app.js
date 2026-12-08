@@ -6,7 +6,7 @@ import {
 } from "./core.js";
 import { PROVIDERS } from "./llm.js";
 import { transcribeFile } from "./transcribe.js";
-
+import { uploadAudio, analyzeAudio, audioPlanToResult } from "./audio.js";
 const $ = (id) => document.getElementById(id);
 const K = {
   apiKey: "clipscout.apiKey",
